@@ -1032,7 +1032,7 @@ describe("changesets-release App token and merge-queue hold", () => {
     const workflow = loadYaml(WORKFLOW_RELEASE);
     const steps = stepsOf(dig(workflow, "jobs", "release"));
 
-    const validateIndex = steps.findIndex((step) => step["id"] === "validate_app_credentials");
+    const validateIndex = steps.findIndex((step) => step["id"] === "app_creds");
     const appTokenIndex = steps.findIndex((step) => step["id"] === "app_token");
     const checkoutIndex = steps.findIndex((step) =>
       (usesOfStep(step) ?? "").startsWith("actions/checkout@"),
@@ -1042,17 +1042,27 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(appTokenIndex).toBeGreaterThan(validateIndex);
     expect(checkoutIndex).toBeGreaterThan(appTokenIndex);
 
+    for (const step of steps) {
+      const cond = typeof step["if"] === "string" ? step["if"] : "";
+      expect(cond).not.toInclude("secrets.");
+    }
+
     const validateStep = steps[validateIndex] as YamlRecord;
-    expect(digString(validateStep, "if")).toBe(
-      "${{ (inputs.github_app_id != '' && secrets.github_app_private_key == '') || (inputs.github_app_id == '' && secrets.github_app_private_key != '') }}",
-    );
+    expect(validateStep["if"]).toBeUndefined();
+    expect(dig(validateStep, "env")).toStrictEqual({
+      APP_ID: "${{ inputs.github_app_id }}",
+      APP_PRIVATE_KEY: "${{ secrets.github_app_private_key }}",
+    });
 
     const validateRun = String(dig(validateStep, "run"));
     let validateStatus = 0;
     let validateStdout = "";
+    const outDir = makeTempDir("app-creds-");
+    const outFile = join(outDir, "github-output");
+    writeFileSync(outFile, "");
     try {
       execFileSync("bash", ["-c", validateRun], {
-        env: { PATH: "/usr/bin:/bin" },
+        env: { PATH: "/usr/bin:/bin", APP_ID: "123", APP_PRIVATE_KEY: "", GITHUB_OUTPUT: outFile },
         stdio: "pipe",
       });
     } catch (error) {
@@ -1063,12 +1073,25 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(validateStatus).toBe(1);
     expect(validateStdout).toInclude("::error::");
 
+    execFileSync("bash", ["-c", validateRun], {
+      env: { PATH: "/usr/bin:/bin", APP_ID: "", APP_PRIVATE_KEY: "", GITHUB_OUTPUT: outFile },
+      stdio: "pipe",
+    });
+    expect(readRepoFile(outFile)).toBe("has_app_creds=false\n");
+
+    writeFileSync(outFile, "");
+    execFileSync("bash", ["-c", validateRun], {
+      env: { PATH: "/usr/bin:/bin", APP_ID: "123", APP_PRIVATE_KEY: "pem", GITHUB_OUTPUT: outFile },
+      stdio: "pipe",
+    });
+    expect(readRepoFile(outFile)).toBe("has_app_creds=true\n");
+
     const appTokenStep = steps[appTokenIndex] as YamlRecord;
     expect(usesOfStep(appTokenStep)).toBe(
       "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1",
     );
     expect(digString(appTokenStep, "if")).toBe(
-      "${{ inputs.github_app_id != '' && secrets.github_app_private_key != '' }}",
+      "${{ steps.app_creds.outputs.has_app_creds == 'true' }}",
     );
     expect(appTokenStep["continue-on-error"]).toBeUndefined();
     expect(dig(appTokenStep, "with", "client-id")).toBe("${{ inputs.github_app_id }}");

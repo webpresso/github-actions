@@ -156,16 +156,26 @@ jobs:
           timeout-seconds: ${{ inputs.require_checks_timeout_seconds }}
 
       - name: Validate GitHub App credentials
-        id: validate_app_credentials
-        if: ${{ (inputs.github_app_id != '' && secrets.github_app_private_key == '') || (inputs.github_app_id == '' && secrets.github_app_private_key != '') }}
+        id: app_creds
         shell: bash
+        env:
+          APP_ID: ${{ inputs.github_app_id }}
+          APP_PRIVATE_KEY: ${{ secrets.github_app_private_key }}
         run: |
-          echo "::error::Both inputs.github_app_id and secrets.github_app_private_key must be provided together, or both omitted."
-          exit 1
+          set -euo pipefail
+          if { [ -n "$APP_ID" ] && [ -z "$APP_PRIVATE_KEY" ]; } || { [ -z "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; }; then
+            echo "::error::Both inputs.github_app_id and secrets.github_app_private_key must be provided together, or both omitted."
+            exit 1
+          fi
+          if [ -n "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; then
+            echo "has_app_creds=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_creds=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Mint GitHub App installation token
         id: app_token
-        if: ${{ inputs.github_app_id != '' && secrets.github_app_private_key != '' }}
+        if: ${{ steps.app_creds.outputs.has_app_creds == 'true' }}
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ inputs.github_app_id }}
