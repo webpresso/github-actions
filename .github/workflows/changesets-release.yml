@@ -55,6 +55,16 @@ on:
         required: false
         default: "0.0.21"
         type: string
+      github_app_id:
+        description: "Optional GitHub App client ID (or app ID) for minting an installation token so Version Packages PRs trigger CI; requires secrets.github_app_private_key"
+        required: false
+        default: ""
+        type: string
+      merge_queue_url:
+        description: "Optional Webpresso Merge Queue base URL used to hold Version Packages head updates while a release PR is queued"
+        required: false
+        default: ""
+        type: string
     secrets:
       # Break-glass only, for when api.webpresso.ai cannot exchange the job's
       # OIDC token. Forwarded to setup-wp `entitlement` and nowhere else, and
@@ -66,6 +76,10 @@ on:
       # Below the login-only floor setup-wp ignores it with a warning, so
       # passing it (or `secrets: inherit`) is safe before wp_version moves.
       wp_entitlement:
+        required: false
+      github_app_private_key:
+        required: false
+      merge_queue_token:
         required: false
     outputs:
       published:
@@ -141,9 +155,29 @@ jobs:
           contexts: ${{ inputs.require_checks }}
           timeout-seconds: ${{ inputs.require_checks_timeout_seconds }}
 
+      - name: Validate GitHub App credentials
+        id: validate_app_credentials
+        if: ${{ (inputs.github_app_id != '' && secrets.github_app_private_key == '') || (inputs.github_app_id == '' && secrets.github_app_private_key != '') }}
+        shell: bash
+        run: |
+          echo "::error::Both inputs.github_app_id and secrets.github_app_private_key must be provided together, or both omitted."
+          exit 1
+
+      - name: Mint GitHub App installation token
+        id: app_token
+        if: ${{ inputs.github_app_id != '' && secrets.github_app_private_key != '' }}
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ inputs.github_app_id }}
+          private-key: ${{ secrets.github_app_private_key }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+          token: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@f9047de30cb95d1f7ca476ec23ef46c93ac6491d
         with:
@@ -172,8 +206,89 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/release-publish-result.json"
 
+      - name: version-pr-hold
+        id: version_hold
+        shell: bash
+        env:
+          MERGE_QUEUE_URL: ${{ inputs.merge_queue_url }}
+          MERGE_QUEUE_TOKEN: ${{ secrets.merge_queue_token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { appendFileSync } = require("node:fs");
+
+          function writeHold(hold) {
+            const outputPath = process.env.GITHUB_OUTPUT;
+            if (outputPath) {
+              appendFileSync(outputPath, `hold=${hold ? "true" : "false"}\n`);
+            }
+          }
+
+          async function main() {
+            const baseUrl = (process.env.MERGE_QUEUE_URL ?? "").trim().replace(/\/+$/u, "");
+            if (baseUrl === "") {
+              writeHold(false);
+              return;
+            }
+
+            const repoId = (process.env.GITHUB_REPOSITORY_ID ?? "").trim();
+            if (repoId === "") {
+              console.log(
+                "::warning::GITHUB_REPOSITORY_ID is unset; failing open and running changesets.",
+              );
+              writeHold(false);
+              return;
+            }
+
+            const token = process.env.MERGE_QUEUE_TOKEN ?? "";
+            const url = `${baseUrl}/api/v1/repos/${encodeURIComponent(repoId)}/status`;
+
+            try {
+              const response = await fetch(url, {
+                method: "GET",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                },
+                signal: AbortSignal.timeout(5000),
+              });
+
+              if (!response.ok) {
+                console.log(
+                  `::warning::Merge queue status returned HTTP ${response.status}; failing open and running changesets.`,
+                );
+                writeHold(false);
+                return;
+              }
+
+              const data = await response.json();
+              const hold =
+                data?.releaseHoldActive === true &&
+                data?.queuedReleasePr != null &&
+                data.queuedReleasePr.headSha !== process.env.GITHUB_SHA;
+
+              if (hold) {
+                console.log(
+                  "::notice::Merge queue release hold is active for a queued Version Packages PR; skipping changesets/action.",
+                );
+              }
+              writeHold(hold);
+            } catch (error) {
+              const reason = error instanceof Error ? error.name : "RequestError";
+              console.log(
+                `::warning::Merge queue status check failed (${reason}); failing open and running changesets.`,
+              );
+              writeHold(false);
+            }
+          }
+
+          main();
+          NODE
+
       - name: Create Release Pull Request or prepare a deployable release
         id: changesets
+        if: ${{ steps.version_hold.outputs.hold != 'true' }}
         uses: changesets/action@63a615b9cd06ba9a3e6d13796c7fbcb080a60a0b # v1 branch
         with:
           version: ${{ inputs.version_command }}
@@ -182,8 +297,8 @@ jobs:
           commit: Version Packages
           title: Version Packages
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           HUSKY: "0"
           RELEASE_PUBLISH_RESULT_FILE: ${{ runner.temp }}/release-publish-result.json
 

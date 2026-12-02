@@ -598,7 +598,7 @@ describe("login-only wp caller surface", () => {
     const allowed: Record<string, readonly string[]> = {
       [WORKFLOW_PREVIEW]: ["DopplerHQ/cli-action"],
       [WORKFLOW_PRODUCTION]: ["DopplerHQ/cli-action"],
-      [WORKFLOW_RELEASE]: ["changesets/action"],
+      [WORKFLOW_RELEASE]: ["actions/create-github-app-token", "changesets/action"],
     };
     for (const path of workflowPaths()) {
       const workflow = loadYaml(path);
@@ -997,5 +997,261 @@ describe("toolchain exceptions", () => {
       '"${WP_INSTALL_DIR}" != "$(dirname "${expected}")"',
     );
     expect(digString(hitVerify, "run")).toContain('"$(command -v wp)" != "${expected}"');
+  });
+});
+
+describe("changesets-release App token and merge-queue hold", () => {
+  it("declares optional backwards-compatible App token and merge queue inputs and secrets", () => {
+    const workflow = loadYaml(WORKFLOW_RELEASE);
+    const inputs = workflowCallInputs(workflow);
+    const secrets = workflowCallSecrets(workflow);
+
+    expect(dig(inputs, "install_command", "required")).toBe(true);
+    expect(dig(inputs, "version_command", "default")).toBe("pnpm run version");
+    expect(dig(inputs, "publish_command", "default")).toBe("pnpm run release:publish");
+    expect(dig(inputs, "require_checks", "default")).toBe("");
+    expect(dig(inputs, "github_app_id")).toStrictEqual({
+      description:
+        "Optional GitHub App client ID (or app ID) for minting an installation token so Version Packages PRs trigger CI; requires secrets.github_app_private_key",
+      required: false,
+      default: "",
+      type: "string",
+    });
+    expect(dig(inputs, "merge_queue_url")).toStrictEqual({
+      description:
+        "Optional Webpresso Merge Queue base URL used to hold Version Packages head updates while a release PR is queued",
+      required: false,
+      default: "",
+      type: "string",
+    });
+    expect(dig(secrets, "github_app_private_key")).toStrictEqual({ required: false });
+    expect(dig(secrets, "merge_queue_token")).toStrictEqual({ required: false });
+  });
+
+  it("validates partial GitHub App credentials fail-fast before checkout and mints a pinned App token", () => {
+    const workflow = loadYaml(WORKFLOW_RELEASE);
+    const steps = stepsOf(dig(workflow, "jobs", "release"));
+
+    const validateIndex = steps.findIndex((step) => step["id"] === "validate_app_credentials");
+    const appTokenIndex = steps.findIndex((step) => step["id"] === "app_token");
+    const checkoutIndex = steps.findIndex((step) =>
+      (usesOfStep(step) ?? "").startsWith("actions/checkout@"),
+    );
+
+    expect(validateIndex).toBeGreaterThan(0);
+    expect(appTokenIndex).toBeGreaterThan(validateIndex);
+    expect(checkoutIndex).toBeGreaterThan(appTokenIndex);
+
+    const validateStep = steps[validateIndex] as YamlRecord;
+    expect(digString(validateStep, "if")).toBe(
+      "${{ (inputs.github_app_id != '' && secrets.github_app_private_key == '') || (inputs.github_app_id == '' && secrets.github_app_private_key != '') }}",
+    );
+
+    const validateRun = String(dig(validateStep, "run"));
+    let validateStatus = 0;
+    let validateStdout = "";
+    try {
+      execFileSync("bash", ["-c", validateRun], {
+        env: { PATH: "/usr/bin:/bin" },
+        stdio: "pipe",
+      });
+    } catch (error) {
+      const failure = error as { status: number; stdout: Buffer };
+      validateStatus = failure.status;
+      validateStdout = failure.stdout.toString();
+    }
+    expect(validateStatus).toBe(1);
+    expect(validateStdout).toInclude("::error::");
+
+    const appTokenStep = steps[appTokenIndex] as YamlRecord;
+    expect(usesOfStep(appTokenStep)).toBe(
+      "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1",
+    );
+    expect(digString(appTokenStep, "if")).toBe(
+      "${{ inputs.github_app_id != '' && secrets.github_app_private_key != '' }}",
+    );
+    expect(appTokenStep["continue-on-error"]).toBeUndefined();
+    expect(dig(appTokenStep, "with", "client-id")).toBe("${{ inputs.github_app_id }}");
+    expect(dig(appTokenStep, "with", "private-key")).toBe("${{ secrets.github_app_private_key }}");
+  });
+
+  it("wires the effective token to actions/checkout and changesets/action with backwards-compatible fallback", () => {
+    const workflow = loadYaml(WORKFLOW_RELEASE);
+    const checkout = allSteps(workflow).find((step) =>
+      (usesOfStep(step) ?? "").startsWith("actions/checkout@"),
+    );
+    expect(dig(checkout, "with", "token")).toBe(
+      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
+    );
+
+    const changesets = findStepById(workflow, "changesets");
+    expect(dig(changesets, "env", "GITHUB_TOKEN")).toBe(
+      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
+    );
+    expect(dig(changesets, "env", "NODE_AUTH_TOKEN")).toBe(
+      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
+    );
+  });
+
+  it("binds version-pr-hold via env vars, gates changesets/action, and keeps publish_result safe when skipped", () => {
+    const workflow = loadYaml(WORKFLOW_RELEASE);
+    const steps = stepsOf(dig(workflow, "jobs", "release"));
+    const holdIndex = steps.findIndex((step) => step["id"] === "version_hold");
+    const changesetsIndex = steps.findIndex((step) => step["id"] === "changesets");
+    const publishResultIndex = steps.findIndex((step) => step["id"] === "publish_result");
+
+    expect(holdIndex).toBeGreaterThan(-1);
+    expect(changesetsIndex).toBeGreaterThan(holdIndex);
+    expect(publishResultIndex).toBeGreaterThan(changesetsIndex);
+
+    const holdStep = steps[holdIndex] as YamlRecord;
+    expect(holdStep["name"]).toBe("version-pr-hold");
+    expect(dig(holdStep, "env")).toStrictEqual({
+      MERGE_QUEUE_URL: "${{ inputs.merge_queue_url }}",
+      MERGE_QUEUE_TOKEN: "${{ secrets.merge_queue_token }}",
+      GITHUB_REPOSITORY_ID: "${{ github.repository_id }}",
+      GITHUB_SHA: "${{ github.sha }}",
+    });
+
+    const holdRun = String(dig(holdStep, "run"));
+    expect(holdRun).not.toInclude("${{");
+
+    const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
+    expect(programs.length).toBe(1);
+    const holdScript = programs[0]?.body ?? "";
+    const syntax = nodeSyntaxCheck(holdScript);
+    expect(syntax.status, syntax.stderr).toBe(0);
+    expect(holdScript).toInclude("AbortSignal.timeout(5000)");
+
+    const changesetsStep = steps[changesetsIndex] as YamlRecord;
+    expect(digString(changesetsStep, "if")).toBe(
+      "${{ steps.version_hold.outputs.hold != 'true' }}",
+    );
+
+    const publishResultStep = steps[publishResultIndex] as YamlRecord;
+    expect(publishResultStep["if"]).toBeUndefined();
+    expect(digString(publishResultStep, "run")).toInclude("published=false");
+    expect(digString(publishResultStep, "run")).toInclude("should_deploy=false");
+  });
+
+  it("executes version-pr-hold script across hold, proceed, empty URL, and fail-open cases", () => {
+    const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
+    expect(programs.length).toBe(1);
+    const holdScript = programs[0]?.body ?? "";
+
+    const runHoldScript = (
+      preloadSource: string,
+      envOverrides: Record<string, string>,
+    ): { stdout: string; output: string } => {
+      const directory = makeTempDir("version-pr-hold-");
+      const scriptPath = join(directory, "hold.cjs");
+      const preloadPath = join(directory, "mock-fetch.cjs");
+      const outputPath = join(directory, "github-output");
+      writeFileSync(scriptPath, holdScript);
+      writeFileSync(preloadPath, preloadSource);
+      writeFileSync(outputPath, "");
+
+      const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_REPOSITORY_ID: "123456",
+          GITHUB_SHA: "main-sha-1",
+          MERGE_QUEUE_URL: "https://mq.example.test",
+          MERGE_QUEUE_TOKEN: "mq-secret-token",
+          ...envOverrides,
+        },
+      });
+      return { stdout, output: readRepoFile(outputPath) };
+    };
+
+    // 1. Empty URL -> hold=false without network call
+    const emptyRes = runHoldScript(
+      'global.fetch = async () => { throw new Error("fetch must not be called when URL is empty"); };\n',
+      { MERGE_QUEUE_URL: "" },
+    );
+    expect(emptyRes.output).toBe("hold=false\n");
+
+    // 2. Active hold for a different queued PR head SHA -> hold=true, auth header + timeout signal checked, secrets not echoed
+    const holdRes = runHoldScript(
+      [
+        "global.fetch = async (url, options = {}) => {",
+        '  if (url !== "https://mq.example.test/api/v1/repos/123456/status") {',
+        "    throw new Error(`unexpected URL: ${url}`);",
+        "  }",
+        '  if (options.method !== "GET" || options.headers?.Authorization !== "Bearer mq-secret-token") {',
+        '    throw new Error("unexpected method or Authorization header");',
+        "  }",
+        "  if (!(options.signal instanceof AbortSignal)) {",
+        '    throw new Error("expected AbortSignal timeout");',
+        "  }",
+        "  return {",
+        "    ok: true,",
+        "    status: 200,",
+        '    json: async () => ({ releaseHoldActive: true, queuedReleasePr: { headSha: "pr-head-sha" } }),',
+        "  };",
+        "};",
+        "",
+      ].join("\n"),
+      { MERGE_QUEUE_URL: "https://mq.example.test/" },
+    );
+    expect(holdRes.output).toBe("hold=true\n");
+    expect(holdRes.stdout).not.toInclude("mq.example.test");
+    expect(holdRes.stdout).not.toInclude("mq-secret-token");
+
+    // 3. Active hold when queuedReleasePr.headSha === GITHUB_SHA -> hold=false (proceed to publish)
+    const sameShaRes = runHoldScript(
+      [
+        "global.fetch = async () => ({",
+        "  ok: true,",
+        "  status: 200,",
+        '  json: async () => ({ releaseHoldActive: true, queuedReleasePr: { headSha: "main-sha-1" } }),',
+        "});",
+        "",
+      ].join("\n"),
+      {},
+    );
+    expect(sameShaRes.output).toBe("hold=false\n");
+
+    // 4. Idle / no queuedReleasePr -> hold=false
+    const nullPrRes = runHoldScript(
+      "global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ releaseHoldActive: true, queuedReleasePr: null }) });\n",
+      {},
+    );
+    expect(nullPrRes.output).toBe("hold=false\n");
+
+    const inactiveHoldRes = runHoldScript(
+      'global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ releaseHoldActive: false, queuedReleasePr: { headSha: "pr-head-sha" } }) });\n',
+      {},
+    );
+    expect(inactiveHoldRes.output).toBe("hold=false\n");
+
+    // 5. Fail-open cases: HTTP 500, network error, timeout, invalid JSON
+    const httpErrorRes = runHoldScript(
+      "global.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });\n",
+      {},
+    );
+    expect(httpErrorRes.output).toBe("hold=false\n");
+    expect(httpErrorRes.stdout).not.toInclude("mq.example.test");
+    expect(httpErrorRes.stdout).not.toInclude("mq-secret-token");
+
+    const networkErrorRes = runHoldScript(
+      'global.fetch = async () => { throw new TypeError("fetch failed"); };\n',
+      {},
+    );
+    expect(networkErrorRes.output).toBe("hold=false\n");
+
+    const timeoutErrorRes = runHoldScript(
+      'global.fetch = async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };\n',
+      {},
+    );
+    expect(timeoutErrorRes.output).toBe("hold=false\n");
+
+    const invalidJsonRes = runHoldScript(
+      'global.fetch = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token"); } });\n',
+      {},
+    );
+    expect(invalidJsonRes.output).toBe("hold=false\n");
   });
 });
