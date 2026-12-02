@@ -39,6 +39,7 @@ const CREDENTIAL_MARKERS: readonly string[] = [
   "DOPPLER_IDENTITY_ID",
   "GITHUB_TOKEN",
   "NODE_AUTH_TOKEN",
+  "MERGE_QUEUE_TOKEN",
 ];
 
 function jobOf(path: string, jobName: string): YamlRecord {
