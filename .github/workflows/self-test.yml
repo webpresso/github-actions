@@ -26,8 +26,11 @@ concurrency:
 jobs:
   contract-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -38,16 +41,35 @@ jobs:
       - name: Contract tests
         run: bun test
 
+      # Static workflow security analysis (artipacked, excessive-permissions,
+      # template-injection, ref-version-mismatch, unpinned-uses). Runs the
+      # pinned SHA-256 release binary directly without requiring Docker.
+      - name: Run zizmor on workflows
+        env:
+          ZIZMOR_VERSION: "1.28.0"
+          ZIZMOR_SHA256: "e87b67160194884e375a46a12c57ccc904f762b53845f254fab7f17d98809c09"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -sSL --fail-with-body --retry 4 --retry-delay 2 -o "${RUNNER_TEMP}/zizmor.tar.gz" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ZIZMOR_SHA256}  ${RUNNER_TEMP}/zizmor.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
+          "${RUNNER_TEMP}/zizmor" --persona=regular --format=github -- .github/workflows
+
   # setup-vp falls back to the moving latest release for an unresolved catalog.
   # Capture that value in its own job so the fixed valid routes can prove they
   # did not silently take the same fallback.
   setup-vp-fallback:
     needs: contract-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Write unresolved catalog fixture
         shell: bash
@@ -91,6 +113,7 @@ jobs:
   setup-vp-resolution:
     needs: setup-vp-fallback
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +124,8 @@ jobs:
             expected_version: "0.1.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Write caller fixture
         shell: bash
@@ -189,10 +214,13 @@ jobs:
   setup-wp-cache-seed:
     needs: contract-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       WP_VERSION: "0.0.23"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configure writable runner cache
         shell: bash
@@ -280,10 +308,13 @@ jobs:
   setup-wp-cache-hit:
     needs: setup-wp-cache-seed
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       WP_VERSION: "0.0.23"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Configure writable runner cache
         shell: bash
@@ -349,11 +380,14 @@ jobs:
   wait-for-checks-success:
     needs: contract-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # `contract-tests` is completed and green by the time this job starts, so
       # the wait must observe a real success and return promptly.
@@ -391,11 +425,14 @@ jobs:
 
   wait-for-checks-bounded-failure:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Record start time
         shell: bash

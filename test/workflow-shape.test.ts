@@ -1686,4 +1686,27 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       "${{ inputs.verify_command != '' && inputs.mode != 'destroy' }}",
     );
   });
+
+  it("disables git credential persistence on every actions/checkout across all workflows", () => {
+    for (const path of workflowPaths()) {
+      const workflow = loadYaml(path);
+      const checkouts = allSteps(workflow).filter((step) =>
+        (usesOfStep(step) ?? "").startsWith("actions/checkout@"),
+      );
+      for (const checkout of checkouts) {
+        expect(dig(checkout, "with", "persist-credentials")).toBe(false);
+      }
+    }
+  });
+
+  it("never interpolates step outputs directly inside run scripts across workflows", () => {
+    for (const path of workflowPaths()) {
+      const workflow = loadYaml(path);
+      for (const step of allSteps(workflow)) {
+        const run = step["run"];
+        if (typeof run !== "string") continue;
+        expect(run).not.toMatch(/\$\{\{\s*steps\.[^}]+\}\}/u);
+      }
+    }
+  });
 });
