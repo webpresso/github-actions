@@ -180,6 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_ref || github.sha }}
+          persist-credentials: false
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@d0cdb1d61810f3d14050ad67cc68abdb918a82b5
 
@@ -324,9 +325,10 @@ jobs:
         shell: bash
         env:
           DOPPLER_IDENTITY_ID: ${{ inputs.doppler_identity_id }}
+          DOPPLER_OIDC_HELPER_PATH: ${{ steps.doppler_oidc_helper.outputs.path }}
         run: |
           set -euo pipefail
-          node "${{ steps.doppler_oidc_helper.outputs.path }}"
+          node "${DOPPLER_OIDC_HELPER_PATH}"
 
       - name: Run caller deploy block through the secret sink
         id: deploy
@@ -361,9 +363,10 @@ jobs:
         shell: bash
         env:
           DOPPLER_IDENTITY_ID: ${{ inputs.doppler_identity_id }}
+          DOPPLER_OIDC_HELPER_PATH: ${{ steps.doppler_oidc_helper.outputs.path }}
         run: |
           set -euo pipefail
-          node "${{ steps.doppler_oidc_helper.outputs.path }}"
+          node "${DOPPLER_OIDC_HELPER_PATH}"
 
       - name: Roll back the deployed release after smoke failure
         id: rollback
