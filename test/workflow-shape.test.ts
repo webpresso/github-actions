@@ -344,7 +344,9 @@ describe("shared toolchain wiring", () => {
     expect(usesValues).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
 
     const cacheEnabledSetup = steps.find(
-      (step) => digString(step, "if") === "${{ inputs.package-manager-cache != 'false' }}",
+      (step) =>
+        digString(step, "if") ===
+        "${{ inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}",
     );
     expect(cacheEnabledSetup === undefined ? undefined : usesOfStep(cacheEnabledSetup)).toBe(
       "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
@@ -352,7 +354,9 @@ describe("shared toolchain wiring", () => {
     expect(dig(cacheEnabledSetup, "with", "cache")).toBe("${{ inputs.package-manager-cache }}");
 
     const cacheDisabledSetup = steps.find(
-      (step) => digString(step, "if") === "${{ inputs.package-manager-cache == 'false' }}",
+      (step) =>
+        digString(step, "if") ===
+        "${{ inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true' }}",
     );
     expect(cacheDisabledSetup === undefined ? undefined : usesOfStep(cacheDisabledSetup)).toBe(
       "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
@@ -1489,4 +1493,76 @@ describe("changesets-release App token and merge-queue hold", () => {
     );
     expect(invalidJsonRes.output).toBe("hold=false\n");
   }, 15_000);
+});
+
+describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guard", () => {
+  it("probes WP_CI_CACHE fail-open and activates registry proxy only on healthy response", () => {
+    const action = loadYaml(ACTION_TOOLCHAIN);
+    const runs = asRecord(action["runs"], "setup-webpresso-toolchain runs");
+    const steps = Array.isArray(runs["steps"]) ? runs["steps"] : [];
+    const probeStep = steps.find(
+      (step) =>
+        typeof step === "object" &&
+        step !== null &&
+        (step as Record<string, unknown>)["name"] === "Probe in-cluster CI cache",
+    ) as Record<string, unknown> | undefined;
+    expect(probeStep).toBeDefined();
+    const probeScript = String(probeStep?.["run"] ?? "");
+
+    const runProbe = (env: Record<string, string>, mockBinSetup = "") => {
+      const dir = makeTempDir("gha-ci-cache-probe-");
+      const envFile = join(dir, "github_env");
+      writeFileSync(envFile, "", "utf8");
+      const binDir = join(dir, "bin");
+      execFileSync("mkdir", ["-p", binDir]);
+      if (mockBinSetup) {
+        writeFileSync(join(binDir, "curl"), mockBinSetup, { mode: 0o755 });
+      }
+      const res = execFileSync("bash", ["-c", probeScript], {
+        env: {
+          PATH: `${binDir}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+          GITHUB_ENV: envFile,
+          ...env,
+        },
+        encoding: "utf8",
+      });
+      const envOut = execFileSync("cat", [envFile], { encoding: "utf8" });
+      return { stdout: res, githubEnv: envOut };
+    };
+
+    // Unset WP_CI_CACHE -> fail-open no-op
+    const unset = runProbe({ WP_CI_CACHE: "" });
+    expect(unset.githubEnv).toBe("");
+    expect(unset.stdout).toInclude("No in-cluster CI cache offered");
+
+    // Non-.svc URL -> warning, ignored
+    const bogus = runProbe({ WP_CI_CACHE: "https://evil.example.com" });
+    expect(bogus.githubEnv).toBe("");
+    expect(bogus.stdout).toInclude("ignoring it");
+
+    // Failing curl -> warning, fail-open
+    const down = runProbe(
+      { WP_CI_CACHE: "http://ci-cache.ci-cache.svc:3128" },
+      "#!/usr/bin/env bash\nexit 22\n",
+    );
+    expect(down.githubEnv).toBe("");
+    expect(down.stdout).toInclude("not ready");
+
+    // Healthy curl -> exports pnpm_config_registry and WP_CI_CACHE_ACTIVE=true
+    const ok = runProbe(
+      { WP_CI_CACHE: "http://ci-cache.ci-cache.svc:3128" },
+      "#!/usr/bin/env bash\necho ok > /dev/null\n",
+    );
+    expect(ok.githubEnv).toBe(
+      "pnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
+    );
+  });
+
+  it("skips caller verify step in cloudflare-preview.yml when mode is destroy", () => {
+    const workflow = loadYaml(WORKFLOW_PREVIEW);
+    const verifyStep = findStepById(workflow, "verify");
+    expect(digString(verifyStep, "if")).toBe(
+      "${{ inputs.verify_command != '' && inputs.mode != 'destroy' }}",
+    );
+  });
 });

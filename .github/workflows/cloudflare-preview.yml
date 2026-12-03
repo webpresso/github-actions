@@ -261,6 +261,7 @@ jobs:
 
       - name: Run caller verify block
         id: verify
+        if: ${{ inputs.verify_command != '' && inputs.mode != 'destroy' }}
         shell: bash
         env:
           VERIFY_COMMAND: ${{ inputs.verify_command }}
