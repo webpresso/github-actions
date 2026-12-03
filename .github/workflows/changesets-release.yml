@@ -304,10 +304,11 @@ jobs:
             }
 
             const data = await res.json();
+            const hold = data?.hold === true;
             if (
               data?.ok !== true ||
               typeof data?.token !== "string" ||
-              !data.token ||
+              (!hold && !data.token) ||
               typeof data?.appSlug !== "string" ||
               !data.appSlug ||
               !Number.isInteger(data?.botUserId) ||
@@ -316,14 +317,15 @@ jobs:
               fail("Invalid release-session payload from Webpresso Merge Queue.");
             }
 
-            console.log(`::add-mask::${data.token}`);
+            if (data.token !== "") {
+              console.log(`::add-mask::${data.token}`);
+            }
             const holdReleaseToken =
               typeof data.holdReleaseToken === "string" ? data.holdReleaseToken.trim() : "";
             if (holdReleaseToken !== "") {
               console.log(`::add-mask::${holdReleaseToken}`);
             }
 
-            const hold = data.hold === true;
             if (hold) {
               console.log(
                 "::notice::Merge queue release hold is active for a queued Version Packages PR; skipping changesets/action.",
