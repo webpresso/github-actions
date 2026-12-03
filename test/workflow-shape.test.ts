@@ -1295,6 +1295,24 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(okRes.output).toContain("app_slug=webpresso-merge-queue\n");
     expect(okRes.output).toContain("bot_user_id=999\n");
 
+    // 2b. Hold active response (hold: true, token: '') succeeds without failing on empty token
+    const heldRes = runInline(
+      oidcScript,
+      [
+        "global.fetch = async (url) => {",
+        '  if (url.startsWith("https://token.actions.test/")) {',
+        '    return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-held" }) };',
+        "  }",
+        '  return { ok: true, status: 200, json: async () => ({ ok: true, repoId: 42, hold: true, holdReleaseToken: "", token: "", expiresAt: "", appSlug: "webpresso-merge-queue", botUserId: 0 }) };',
+        "};",
+      ].join("\n"),
+      {},
+    );
+    expect(heldRes.stdout).not.toContain("::add-mask::\n");
+    expect(heldRes.output).toContain("ran=true\n");
+    expect(heldRes.output).toContain("hold=true\n");
+    expect(heldRes.output).toContain("app_token=\n");
+
     // 3. Default URL 404 unregistered_repository -> falls back cleanly (ran=false)
     const fallback404 = runInline(
       oidcScript,
