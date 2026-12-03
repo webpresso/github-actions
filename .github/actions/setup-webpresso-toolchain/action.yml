@@ -30,14 +30,37 @@ runs:
       with:
         run_install: false
 
+    - name: Probe in-cluster CI cache
+      shell: bash
+      run: |
+        set -uo pipefail
+        base="${WP_CI_CACHE:-}"
+        if [ -z "${base}" ]; then
+          echo "No in-cluster CI cache offered on this runner; downloading directly."
+          exit 0
+        fi
+        if [[ ! "${base}" =~ ^http://[a-z0-9-]+\.[a-z0-9-]+\.svc(:[0-9]+)?$ ]]; then
+          echo "::warning::WP_CI_CACHE is not an in-cluster service URL; ignoring it."
+          exit 0
+        fi
+        if ! curl --fail --silent --show-error --max-time "${WP_CI_CACHE_PROBE_TIMEOUT:-5}" --output /dev/null "${base}/-/ready?route=npm"; then
+          echo "::warning::In-cluster CI cache is not ready; downloading directly."
+          exit 0
+        fi
+        {
+          echo "pnpm_config_registry=${base}/npm/"
+          echo "WP_CI_CACHE_ACTIVE=true"
+        } >> "${GITHUB_ENV}"
+        echo "npm registry traffic goes through the in-cluster CI cache."
+
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-      if: ${{ inputs.package-manager-cache != 'false' }}
+      if: ${{ inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}
       with:
         node-version: ${{ inputs.node-version }}
         cache: ${{ inputs.package-manager-cache }}
 
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-      if: ${{ inputs.package-manager-cache == 'false' }}
+      if: ${{ inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true' }}
       with:
         node-version: ${{ inputs.node-version }}
         package-manager-cache: false

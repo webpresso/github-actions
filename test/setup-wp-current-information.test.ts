@@ -13,7 +13,8 @@ import {
 
 const SETUP_WP_ACTION_BEHAVIOR_SHA256 =
   "33b59ce976b2e3619141bcac95b302cdc8a8aade931ffae944e745abd8541114";
-const ACTION_BEHAVIOR_SHA256 = "24ea153009ff3e6a0347be7f978978e73bf01ed653cb940724e5e1aae4f33dc2";
+const ACTION_BEHAVIOR_SHA256 =
+  "a8b26a2b42be8a9399e0cd994642218cdc9afad748c90b821a688c2c21d85c8e";
 
 const readme = readRepoFile(README_PATH);
 const actionText = readRepoFile(ACTION_SETUP_WP);
