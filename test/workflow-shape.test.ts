@@ -1339,18 +1339,79 @@ describe("changesets-release App token and merge-queue hold", () => {
     );
     expect(fallback404.output).toContain("ran=false\n");
 
-    // 4. Default URL 500 or explicit URL 404 or non-https -> fails closed
-    runInline(
+    // 4. Default URL 500 or explicit URL 404 or non-https -> fails closed (no retry on 500, sanitized error code)
+    const err500 = runInline(
       oidcScript,
       [
+        "let brokerCalls = 0;",
         "global.fetch = async (url) => {",
         '  if (url.startsWith("https://token.actions.test/")) return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-3" }) };',
-        '  return { ok: false, status: 500, json: async () => ({ error: "internal" }) };',
+        "  brokerCalls += 1;",
+        '  if (brokerCalls > 1) throw new Error("should not retry HTTP 500");',
+        '  return { ok: false, status: 500, json: async () => ({ error: "internal with spaces; unsafe" }) };',
         "};",
       ].join("\n"),
       {},
       true,
     );
+    expect(err500.stderr).toContain("failed with HTTP 500.");
+    expect(err500.stderr).not.toContain("unsafe");
+    expect(err500.stderr).not.toContain("oidc-jwt-3");
+
+    // 4b. Transient HTTP 502 retries once with a FRESH OIDC JWT (both masked) and succeeds
+    const retryOk = runInline(
+      oidcScript,
+      [
+        "let mintCalls = 0;",
+        "let brokerCalls = 0;",
+        "global.fetch = async (url, options = {}) => {",
+        '  if (url.startsWith("https://token.actions.test/")) {',
+        "    mintCalls += 1;",
+        "    return { ok: true, status: 200, json: async () => ({ value: `oidc-jwt-retry-${mintCalls}` }) };",
+        "  }",
+        "  brokerCalls += 1;",
+        "  if (brokerCalls === 1) {",
+        '    if (options.headers?.Authorization !== "Bearer oidc-jwt-retry-1") throw new Error("expected first jwt");',
+        '    return { ok: false, status: 502, json: async () => ({ error: "github_bot_lookup_failed" }) };',
+        "  }",
+        '  if (options.headers?.Authorization !== "Bearer oidc-jwt-retry-2") throw new Error("expected fresh second jwt");',
+        '  return { ok: true, status: 200, json: async () => ({ ok: true, repoId: 42, hold: false, holdReleaseToken: "42.lease-retry", token: "ghs_retry_ok", expiresAt: "2026-12-03T00:00:00Z", appSlug: "webpresso-merge-queue", botUserId: 999 }) };',
+        "};",
+      ].join("\n"),
+      { OIDC_RETRY_DELAY_MS: "0" },
+    );
+    expect(retryOk.stdout).toContain("::add-mask::oidc-jwt-retry-1\n");
+    expect(retryOk.stdout).toContain("::add-mask::oidc-jwt-retry-2\n");
+    expect(retryOk.stdout).toContain(
+      "::warning::Webpresso Merge Queue OIDC release-session returned HTTP 502",
+    );
+    expect(retryOk.output).toContain("ran=true\n");
+    expect(retryOk.output).toContain("app_token=ghs_retry_ok\n");
+
+    // 4c. Persistent HTTP 502 fails closed after 1 retry with sanitized error code and zero token leakage
+    const retryFail = runInline(
+      oidcScript,
+      [
+        "let mintCalls = 0;",
+        "let brokerCalls = 0;",
+        "global.fetch = async (url) => {",
+        '  if (url.startsWith("https://token.actions.test/")) {',
+        "    mintCalls += 1;",
+        "    return { ok: true, status: 200, json: async () => ({ value: `oidc-jwt-fail-${mintCalls}` }) };",
+        "  }",
+        "  brokerCalls += 1;",
+        '  if (brokerCalls > 2) throw new Error("exceeded single retry");',
+        '  return { ok: false, status: 502, json: async () => ({ error: "github_bot_lookup_failed" }) };',
+        "};",
+      ].join("\n"),
+      { OIDC_RETRY_DELAY_MS: "0" },
+      true,
+    );
+    expect(retryFail.stdout).toContain("::add-mask::oidc-jwt-fail-1\n");
+    expect(retryFail.stdout).toContain("::add-mask::oidc-jwt-fail-2\n");
+    expect(retryFail.stderr).toContain("failed with HTTP 502 (github_bot_lookup_failed).");
+    expect(retryFail.stderr).not.toContain("oidc-jwt-fail");
+
     runInline(
       oidcScript,
       "global.fetch = async () => { throw new Error('should not fetch http'); };",

@@ -249,30 +249,52 @@ jobs:
 
             const sep = requestUrl.includes("?") ? "&" : "?";
             const oidcUrl = `${requestUrl}${sep}audience=${encodeURIComponent(audience)}`;
-            const oidcRes = await fetch(oidcUrl, {
-              headers: { Authorization: `Bearer ${requestToken}` },
-              signal: AbortSignal.timeout(10000),
-            });
-            if (!oidcRes.ok) {
-              fail(`Failed to mint GitHub OIDC token (HTTP ${oidcRes.status}).`);
-            }
-            const oidcPayload = await oidcRes.json();
-            const oidcJwt = typeof oidcPayload?.value === "string" ? oidcPayload.value.trim() : "";
-            if (!oidcJwt) {
-              fail("GitHub OIDC endpoint returned an empty token.");
-            }
-            console.log(`::add-mask::${oidcJwt}`);
+            const retryDelayMsRaw = Number(process.env.OIDC_RETRY_DELAY_MS ?? "2000");
+            const retryDelayMs = Number.isFinite(retryDelayMsRaw)
+              ? Math.min(10000, Math.max(0, Math.trunc(retryDelayMsRaw)))
+              : 2000;
 
-            const res = await fetch(`${baseUrl}/api/v1/oidc/release-session`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${oidcJwt}`,
-                "Content-Type": "application/json",
-                "User-Agent": "webpresso-github-actions/1.0",
-              },
-              body: "{}",
-              signal: AbortSignal.timeout(10000),
-            });
+            async function mintOidcJwt() {
+              const oidcRes = await fetch(oidcUrl, {
+                headers: { Authorization: `Bearer ${requestToken}` },
+                signal: AbortSignal.timeout(10000),
+              });
+              if (!oidcRes.ok) {
+                fail(`Failed to mint GitHub OIDC token (HTTP ${oidcRes.status}).`);
+              }
+              const oidcPayload = await oidcRes.json();
+              const jwt = typeof oidcPayload?.value === "string" ? oidcPayload.value.trim() : "";
+              if (!jwt) {
+                fail("GitHub OIDC endpoint returned an empty token.");
+              }
+              console.log(`::add-mask::${jwt}`);
+              return jwt;
+            }
+
+            async function callReleaseSession() {
+              const oidcJwt = await mintOidcJwt();
+              return fetch(`${baseUrl}/api/v1/oidc/release-session`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${oidcJwt}`,
+                  "Content-Type": "application/json",
+                  "User-Agent": "webpresso-github-actions/1.0",
+                },
+                body: "{}",
+                signal: AbortSignal.timeout(10000),
+              });
+            }
+
+            let res = await callReleaseSession();
+            if (res.status === 502 || res.status === 503 || res.status === 504) {
+              console.log(
+                `::warning::Webpresso Merge Queue OIDC release-session returned HTTP ${res.status}; retrying once with a fresh OIDC token.`,
+              );
+              if (retryDelayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+              }
+              res = await callReleaseSession();
+            }
 
             if (res.status === 404) {
               let errBody = null;
@@ -300,7 +322,21 @@ jobs:
             }
 
             if (!res.ok) {
-              fail(`Webpresso Merge Queue OIDC release-session failed with HTTP ${res.status}.`);
+              let errCode = "";
+              try {
+                const errBody = await res.json();
+                if (
+                  typeof errBody?.error === "string" &&
+                  /^[a-z0-9_:-]{1,64}$/i.test(errBody.error)
+                ) {
+                  errCode = ` (${errBody.error})`;
+                }
+              } catch {
+                errCode = "";
+              }
+              fail(
+                `Webpresso Merge Queue OIDC release-session failed with HTTP ${res.status}${errCode}.`,
+              );
             }
 
             const data = await res.json();
