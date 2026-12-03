@@ -1,6 +1,6 @@
 ---
 type: blueprint
-status: draft
+status: planned
 complexity: S
 created: '2026-12-03'
 last_updated: '2026-12-03'
@@ -95,7 +95,7 @@ Update test/workflow-shape.test.ts to assert id-token: write permission, oidc_se
 
 - promotion-ready: true
 - unresolved-count: 0
-- verified-at: 2026-12-03T01:08:00.000Z
+- verified-at: 2026-12-03T01:15:41.195Z
 - trust-gate-version: v1
 
 ### Material Claims
@@ -117,8 +117,8 @@ Update test/workflow-shape.test.ts to assert id-token: write permission, oidc_se
 
 | Gate | Command | Expected outcome | Last result |
 | --- | --- | --- | --- |
-| Workflow format baseline | wp format --check --files .github/workflows/changesets-release.yml | Changesets release workflow formatting passes | pass |
-| Workflow shape test format | wp format --check --files test/workflow-shape.test.ts | Workflow shape test formatting passes | pass |
+| Workflow format baseline | wp format --check --files .github/workflows/changesets-release.yml | Changesets release workflow formatting passes | pass at 2026-12-03T01:15:41.195Z [command d868b66b9aa25cbd] |
+| Workflow shape test format | wp format --check --files test/workflow-shape.test.ts | Workflow shape test formatting passes | pass at 2026-12-03T01:15:41.195Z [command 3a31cf89e2eb5339] |
 
 ### Residual Unknowns
 
