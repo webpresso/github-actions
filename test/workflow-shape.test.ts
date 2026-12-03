@@ -1052,6 +1052,7 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(dig(validateStep, "env")).toStrictEqual({
       APP_ID: "${{ inputs.github_app_id }}",
       APP_PRIVATE_KEY: "${{ secrets.github_app_private_key }}",
+      MERGE_QUEUE_TOKEN: "${{ secrets.merge_queue_token }}",
     });
 
     const validateRun = String(dig(validateStep, "run"));
@@ -1062,7 +1063,13 @@ describe("changesets-release App token and merge-queue hold", () => {
     writeFileSync(outFile, "");
     try {
       execFileSync("bash", ["-c", validateRun], {
-        env: { PATH: "/usr/bin:/bin", APP_ID: "123", APP_PRIVATE_KEY: "", GITHUB_OUTPUT: outFile },
+        env: {
+          PATH: "/usr/bin:/bin",
+          APP_ID: "123",
+          APP_PRIVATE_KEY: "",
+          MERGE_QUEUE_TOKEN: "",
+          GITHUB_OUTPUT: outFile,
+        },
         stdio: "pipe",
       });
     } catch (error) {
@@ -1074,17 +1081,42 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(validateStdout).toInclude("::error::");
 
     execFileSync("bash", ["-c", validateRun], {
-      env: { PATH: "/usr/bin:/bin", APP_ID: "", APP_PRIVATE_KEY: "", GITHUB_OUTPUT: outFile },
+      env: {
+        PATH: "/usr/bin:/bin",
+        APP_ID: "",
+        APP_PRIVATE_KEY: "",
+        MERGE_QUEUE_TOKEN: "",
+        GITHUB_OUTPUT: outFile,
+      },
       stdio: "pipe",
     });
-    expect(readRepoFile(outFile)).toBe("has_app_creds=false\n");
+    expect(readRepoFile(outFile)).toBe("has_app_creds=false\nallow_oidc_session=true\n");
 
     writeFileSync(outFile, "");
     execFileSync("bash", ["-c", validateRun], {
-      env: { PATH: "/usr/bin:/bin", APP_ID: "123", APP_PRIVATE_KEY: "pem", GITHUB_OUTPUT: outFile },
+      env: {
+        PATH: "/usr/bin:/bin",
+        APP_ID: "",
+        APP_PRIVATE_KEY: "",
+        MERGE_QUEUE_TOKEN: "mq-tok",
+        GITHUB_OUTPUT: outFile,
+      },
       stdio: "pipe",
     });
-    expect(readRepoFile(outFile)).toBe("has_app_creds=true\n");
+    expect(readRepoFile(outFile)).toBe("has_app_creds=false\nallow_oidc_session=false\n");
+
+    writeFileSync(outFile, "");
+    execFileSync("bash", ["-c", validateRun], {
+      env: {
+        PATH: "/usr/bin:/bin",
+        APP_ID: "123",
+        APP_PRIVATE_KEY: "pem",
+        MERGE_QUEUE_TOKEN: "",
+        GITHUB_OUTPUT: outFile,
+      },
+      stdio: "pipe",
+    });
+    expect(readRepoFile(outFile)).toBe("has_app_creds=true\nallow_oidc_session=false\n");
 
     const appTokenStep = steps[appTokenIndex] as YamlRecord;
     expect(usesOfStep(appTokenStep)).toBe(
@@ -1098,37 +1130,44 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(dig(appTokenStep, "with", "private-key")).toBe("${{ secrets.github_app_private_key }}");
   });
 
-  it("wires the effective token to actions/checkout and changesets/action with backwards-compatible fallback", () => {
+  it("wires the effective token to actions/checkout and changesets/action with OIDC and backwards-compatible fallback", () => {
     const workflow = loadYaml(WORKFLOW_RELEASE);
+    const expectedTokenExpr =
+      "${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}";
     const checkout = allSteps(workflow).find((step) =>
       (usesOfStep(step) ?? "").startsWith("actions/checkout@"),
     );
-    expect(dig(checkout, "with", "token")).toBe(
-      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
-    );
+    expect(dig(checkout, "with", "token")).toBe(expectedTokenExpr);
 
     const changesets = findStepById(workflow, "changesets");
-    expect(dig(changesets, "env", "GITHUB_TOKEN")).toBe(
-      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
-    );
-    expect(dig(changesets, "env", "NODE_AUTH_TOKEN")).toBe(
-      "${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}",
-    );
+    expect(dig(changesets, "env", "GITHUB_TOKEN")).toBe(expectedTokenExpr);
+    expect(dig(changesets, "env", "NODE_AUTH_TOKEN")).toBe(expectedTokenExpr);
   });
 
   it("binds version-pr-hold via env vars, gates changesets/action, and keeps publish_result safe when skipped", () => {
     const workflow = loadYaml(WORKFLOW_RELEASE);
     const steps = stepsOf(dig(workflow, "jobs", "release"));
+    const oidcIndex = steps.findIndex((step) => step["id"] === "oidc_session");
     const holdIndex = steps.findIndex((step) => step["id"] === "version_hold");
     const changesetsIndex = steps.findIndex((step) => step["id"] === "changesets");
     const publishResultIndex = steps.findIndex((step) => step["id"] === "publish_result");
+    const oidcReleaseIndex = steps.findIndex((step) => step["id"] === "oidc_release_hold");
 
-    expect(holdIndex).toBeGreaterThan(-1);
+    expect(oidcIndex).toBeGreaterThan(-1);
+    expect(holdIndex).toBeGreaterThan(oidcIndex);
     expect(changesetsIndex).toBeGreaterThan(holdIndex);
     expect(publishResultIndex).toBeGreaterThan(changesetsIndex);
+    expect(oidcReleaseIndex).toBeGreaterThan(publishResultIndex);
+
+    const oidcStep = steps[oidcIndex] as YamlRecord;
+    expect(digString(oidcStep, "if")).toBe(
+      "${{ steps.app_creds.outputs.allow_oidc_session == 'true' }}",
+    );
+    expect(digString(oidcStep, "run")).not.toInclude("${{");
 
     const holdStep = steps[holdIndex] as YamlRecord;
     expect(holdStep["name"]).toBe("version-pr-hold");
+    expect(digString(holdStep, "if")).toBe("${{ steps.oidc_session.outputs.ran != 'true' }}");
     expect(dig(holdStep, "env")).toStrictEqual({
       MERGE_QUEUE_URL: "${{ inputs.merge_queue_url }}",
       MERGE_QUEUE_TOKEN: "${{ secrets.merge_queue_token }}",
@@ -1140,15 +1179,31 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(holdRun).not.toInclude("${{");
 
     const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
-    expect(programs.length).toBe(1);
-    const holdScript = programs[0]?.body ?? "";
-    const syntax = nodeSyntaxCheck(holdScript);
-    expect(syntax.status, syntax.stderr).toBe(0);
+    expect(programs.length).toBe(3);
+    for (const prog of programs) {
+      const syntax = nodeSyntaxCheck(prog.body);
+      expect(syntax.status, syntax.stderr).toBe(0);
+    }
+    const oidcScript = programs[0]?.body ?? "";
+    const holdScript = programs[1]?.body ?? "";
+    const releaseScript = programs[2]?.body ?? "";
+    expect(oidcScript).toInclude("AbortSignal.timeout(10000)");
     expect(holdScript).toInclude("AbortSignal.timeout(5000)");
+    expect(releaseScript).toInclude("AbortSignal.timeout(5000)");
 
     const changesetsStep = steps[changesetsIndex] as YamlRecord;
     expect(digString(changesetsStep, "if")).toBe(
-      "${{ steps.version_hold.outputs.hold != 'true' }}",
+      "${{ steps.oidc_session.outputs.hold != 'true' && steps.version_hold.outputs.hold != 'true' }}",
+    );
+
+    const botGitStep = findStepById(workflow, "oidc_git_identity");
+    expect(digString(botGitStep, "if")).toBe(
+      "${{ steps.oidc_session.outputs.app_slug != '' && steps.oidc_session.outputs.bot_user_id != '' && steps.oidc_session.outputs.hold != 'true' && steps.version_hold.outputs.hold != 'true' }}",
+    );
+
+    const oidcReleaseStep = steps[oidcReleaseIndex] as YamlRecord;
+    expect(digString(oidcReleaseStep, "if")).toBe(
+      "${{ always() && steps.oidc_session.outputs.hold_release_token != '' }}",
     );
 
     const publishResultStep = steps[publishResultIndex] as YamlRecord;
@@ -1157,10 +1212,149 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(digString(publishResultStep, "run")).toInclude("should_deploy=false");
   });
 
+  it("executes oidc_session and oidc_release_hold scripts across success, fallback, fail-closed, masking, and cleanup paths", () => {
+    const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
+    expect(programs.length).toBe(3);
+    const oidcScript = programs[0]?.body ?? "";
+    const releaseScript = programs[2]?.body ?? "";
+
+    const runInline = (
+      scriptBody: string,
+      preloadSource: string,
+      envOverrides: Record<string, string>,
+      expectFail = false,
+    ): { stdout: string; stderr: string; output: string } => {
+      const directory = makeTempDir("oidc-session-");
+      const scriptPath = join(directory, "script.cjs");
+      const preloadPath = join(directory, "mock.cjs");
+      const outputPath = join(directory, "github-output");
+      writeFileSync(scriptPath, scriptBody);
+      writeFileSync(preloadPath, preloadSource);
+      writeFileSync(outputPath, "");
+
+      try {
+        const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outputPath,
+            MERGE_QUEUE_URL: "",
+            ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/id?sig=1",
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok-1",
+            ...envOverrides,
+          },
+        });
+        if (expectFail) throw new Error("Expected script to fail");
+        return { stdout, stderr: "", output: readRepoFile(outputPath) };
+      } catch (err: unknown) {
+        if (!expectFail) throw err;
+        const execErr = err as { status?: number; stdout?: string; stderr?: string };
+        expect(execErr.status).not.toBe(0);
+        return {
+          stdout: execErr.stdout ?? "",
+          stderr: execErr.stderr ?? "",
+          output: readRepoFile(outputPath),
+        };
+      }
+    };
+
+    // 1. Missing OIDC env -> ran=false without fetch
+    const noOidc = runInline(
+      oidcScript,
+      'global.fetch = async () => { throw new Error("fetch must not run without OIDC env"); };',
+      { ACTIONS_ID_TOKEN_REQUEST_URL: "", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "" },
+    );
+    expect(noOidc.output).toContain("ran=false\n");
+
+    // 2. Success with custom normalized https:// URL, origin-derived audience, masking of all tokens
+    const okRes = runInline(
+      oidcScript,
+      [
+        "global.fetch = async (url, options = {}) => {",
+        '  if (url === "https://token.actions.test/id?sig=1&audience=https%3A%2F%2Fcustom-mq.example.com") {',
+        '    if (options.headers?.Authorization !== "Bearer req-tok-1") throw new Error("bad req token");',
+        '    return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-secret" }) };',
+        "  }",
+        '  if (url === "https://custom-mq.example.com/path/api/v1/oidc/release-session") {',
+        '    if (options.method !== "POST") throw new Error("expected POST");',
+        '    if (options.headers?.Authorization !== "Bearer oidc-jwt-secret") throw new Error("bad oidc jwt");',
+        '    if (options.headers?.["User-Agent"] !== "webpresso-github-actions/1.0") throw new Error("bad ua");',
+        '    return { ok: true, status: 200, json: async () => ({ ok: true, repoId: 42, hold: false, holdReleaseToken: "42.lease-secret", token: "ghs_app_secret", expiresAt: "2026-12-03T00:00:00Z", appSlug: "webpresso-merge-queue", botUserId: 999 }) };',
+        "  }",
+        "  throw new Error(`unexpected URL: ${url}`);",
+        "};",
+      ].join("\n"),
+      { MERGE_QUEUE_URL: "https://custom-mq.example.com/path//" },
+    );
+    expect(okRes.stdout).toContain("::add-mask::oidc-jwt-secret\n");
+    expect(okRes.stdout).toContain("::add-mask::ghs_app_secret\n");
+    expect(okRes.stdout).toContain("::add-mask::42.lease-secret\n");
+    expect(okRes.output).toContain("ran=true\n");
+    expect(okRes.output).toContain("app_token=ghs_app_secret\n");
+    expect(okRes.output).toContain("hold_release_token=42.lease-secret\n");
+    expect(okRes.output).toContain("app_slug=webpresso-merge-queue\n");
+    expect(okRes.output).toContain("bot_user_id=999\n");
+
+    // 3. Default URL 404 unregistered_repository -> falls back cleanly (ran=false)
+    const fallback404 = runInline(
+      oidcScript,
+      [
+        "global.fetch = async (url) => {",
+        '  if (url.startsWith("https://token.actions.test/")) {',
+        '    if (!url.includes("audience=https%3A%2F%2Fmerge-queue.webpresso.ai")) throw new Error("wrong default audience");',
+        '    return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-2" }) };',
+        "  }",
+        '  return { ok: false, status: 404, json: async () => ({ error: "unregistered_repository" }) };',
+        "};",
+      ].join("\n"),
+      {},
+    );
+    expect(fallback404.output).toContain("ran=false\n");
+
+    // 4. Default URL 500 or explicit URL 404 or non-https -> fails closed
+    runInline(
+      oidcScript,
+      [
+        "global.fetch = async (url) => {",
+        '  if (url.startsWith("https://token.actions.test/")) return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-3" }) };',
+        '  return { ok: false, status: 500, json: async () => ({ error: "internal" }) };',
+        "};",
+      ].join("\n"),
+      {},
+      true,
+    );
+    runInline(
+      oidcScript,
+      "global.fetch = async () => { throw new Error('should not fetch http'); };",
+      { MERGE_QUEUE_URL: "http://insecure.example.com" },
+      true,
+    );
+
+    // 5. always() release hold script: idempotent on 404/409, warning-only on 500
+    const relOk = runInline(
+      releaseScript,
+      [
+        "global.fetch = async (url, options = {}) => {",
+        '  if (url !== "https://merge-queue.webpresso.ai/api/v1/oidc/release-session/release") throw new Error(url);',
+        '  if (options.headers?.Authorization !== "Bearer 42.lease-secret" || options.headers?.["User-Agent"] !== "webpresso-github-actions/1.0") throw new Error("bad headers");',
+        "  return { ok: false, status: 409, json: async () => ({ ok: true }) };",
+        "};",
+      ].join("\n"),
+      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
+    );
+    expect(relOk.stdout).not.toContain("42.lease-secret");
+    const rel500 = runInline(
+      releaseScript,
+      "global.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });",
+      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
+    );
+    expect(rel500.stdout).toContain("::warning::");
+  }, 15_000);
+
   it("executes version-pr-hold script across hold, proceed, empty URL, and fail-open cases", () => {
     const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
-    expect(programs.length).toBe(1);
-    const holdScript = programs[0]?.body ?? "";
+    expect(programs.length).toBe(3);
+    const holdScript = programs[1]?.body ?? "";
 
     const runHoldScript = (
       preloadSource: string,
@@ -1276,5 +1470,5 @@ describe("changesets-release App token and merge-queue hold", () => {
       {},
     );
     expect(invalidJsonRes.output).toBe("hold=false\n");
-  });
+  }, 15_000);
 });

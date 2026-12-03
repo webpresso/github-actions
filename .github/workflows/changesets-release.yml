@@ -161,6 +161,7 @@ jobs:
         env:
           APP_ID: ${{ inputs.github_app_id }}
           APP_PRIVATE_KEY: ${{ secrets.github_app_private_key }}
+          MERGE_QUEUE_TOKEN: ${{ secrets.merge_queue_token }}
         run: |
           set -euo pipefail
           if { [ -n "$APP_ID" ] && [ -z "$APP_PRIVATE_KEY" ]; } || { [ -z "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; }; then
@@ -171,6 +172,11 @@ jobs:
             echo "has_app_creds=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_app_creds=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -z "$APP_ID" ] && [ -z "$APP_PRIVATE_KEY" ] && [ -z "$MERGE_QUEUE_TOKEN" ]; then
+            echo "allow_oidc_session=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allow_oidc_session=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Mint GitHub App installation token
@@ -183,11 +189,169 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      - name: Acquire Webpresso Merge Queue OIDC release session
+        id: oidc_session
+        if: ${{ steps.app_creds.outputs.allow_oidc_session == 'true' }}
+        shell: bash
+        env:
+          MERGE_QUEUE_URL: ${{ inputs.merge_queue_url }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { appendFileSync } = require("node:fs");
+
+          const DEFAULT_URL = "https://merge-queue.webpresso.ai";
+
+          function writeOutputs(entries) {
+            const outputPath = process.env.GITHUB_OUTPUT;
+            if (!outputPath) return;
+            const lines = Object.entries(entries).map(([k, v]) => `${k}=${v}`);
+            appendFileSync(outputPath, `${lines.join("\n")}\n`);
+          }
+
+          function fail(message) {
+            console.error(`::error::${message}`);
+            process.exit(1);
+          }
+
+          async function main() {
+            const explicitRaw = (process.env.MERGE_QUEUE_URL ?? "").trim();
+            const isExplicit = explicitRaw !== "";
+            const rawUrl = isExplicit ? explicitRaw : DEFAULT_URL;
+
+            let parsedUrl;
+            try {
+              parsedUrl = new URL(rawUrl);
+            } catch {
+              fail("Invalid merge_queue_url.");
+            }
+            if (parsedUrl.protocol !== "https:") {
+              fail("merge_queue_url must use https://.");
+            }
+
+            const baseUrl = rawUrl.replace(/\/+$/u, "");
+            const audience = parsedUrl.origin;
+
+            const requestUrl = (process.env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "").trim();
+            const requestToken = (process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "").trim();
+            if (!requestUrl || !requestToken) {
+              writeOutputs({
+                ran: "false",
+                repo_id: "",
+                hold: "false",
+                hold_release_token: "",
+                app_token: "",
+                app_slug: "",
+                bot_user_id: "",
+              });
+              return;
+            }
+
+            const sep = requestUrl.includes("?") ? "&" : "?";
+            const oidcUrl = `${requestUrl}${sep}audience=${encodeURIComponent(audience)}`;
+            const oidcRes = await fetch(oidcUrl, {
+              headers: { Authorization: `Bearer ${requestToken}` },
+              signal: AbortSignal.timeout(10000),
+            });
+            if (!oidcRes.ok) {
+              fail(`Failed to mint GitHub OIDC token (HTTP ${oidcRes.status}).`);
+            }
+            const oidcPayload = await oidcRes.json();
+            const oidcJwt = typeof oidcPayload?.value === "string" ? oidcPayload.value.trim() : "";
+            if (!oidcJwt) {
+              fail("GitHub OIDC endpoint returned an empty token.");
+            }
+            console.log(`::add-mask::${oidcJwt}`);
+
+            const res = await fetch(`${baseUrl}/api/v1/oidc/release-session`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${oidcJwt}`,
+                "Content-Type": "application/json",
+                "User-Agent": "webpresso-github-actions/1.0",
+              },
+              body: "{}",
+              signal: AbortSignal.timeout(10000),
+            });
+
+            if (res.status === 404) {
+              let errBody = null;
+              try {
+                errBody = await res.json();
+              } catch {
+                errBody = null;
+              }
+              if (!isExplicit && errBody?.error === "unregistered_repository") {
+                console.log(
+                  "::notice::Repository is not enrolled in Webpresso Merge Queue; proceeding with GITHUB_TOKEN.",
+                );
+                writeOutputs({
+                  ran: "false",
+                  repo_id: "",
+                  hold: "false",
+                  hold_release_token: "",
+                  app_token: "",
+                  app_slug: "",
+                  bot_user_id: "",
+                });
+                return;
+              }
+              fail("Webpresso Merge Queue OIDC release-session returned HTTP 404.");
+            }
+
+            if (!res.ok) {
+              fail(`Webpresso Merge Queue OIDC release-session failed with HTTP ${res.status}.`);
+            }
+
+            const data = await res.json();
+            if (
+              data?.ok !== true ||
+              typeof data?.token !== "string" ||
+              !data.token ||
+              typeof data?.appSlug !== "string" ||
+              !data.appSlug ||
+              !Number.isInteger(data?.botUserId) ||
+              !Number.isInteger(data?.repoId)
+            ) {
+              fail("Invalid release-session payload from Webpresso Merge Queue.");
+            }
+
+            console.log(`::add-mask::${data.token}`);
+            const holdReleaseToken =
+              typeof data.holdReleaseToken === "string" ? data.holdReleaseToken.trim() : "";
+            if (holdReleaseToken !== "") {
+              console.log(`::add-mask::${holdReleaseToken}`);
+            }
+
+            const hold = data.hold === true;
+            if (hold) {
+              console.log(
+                "::notice::Merge queue release hold is active for a queued Version Packages PR; skipping changesets/action.",
+              );
+            }
+
+            writeOutputs({
+              ran: "true",
+              repo_id: String(data.repoId),
+              hold: hold ? "true" : "false",
+              hold_release_token: holdReleaseToken,
+              app_token: data.token,
+              app_slug: data.appSlug,
+              bot_user_id: String(data.botUserId),
+            });
+          }
+
+          main().catch((err) => {
+            const msg = err instanceof Error ? err.message : "OIDC release session failed";
+            fail(msg);
+          });
+          NODE
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-          token: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@f9047de30cb95d1f7ca476ec23ef46c93ac6491d
         with:
@@ -218,6 +382,7 @@ jobs:
 
       - name: version-pr-hold
         id: version_hold
+        if: ${{ steps.oidc_session.outputs.ran != 'true' }}
         shell: bash
         env:
           MERGE_QUEUE_URL: ${{ inputs.merge_queue_url }}
@@ -296,9 +461,21 @@ jobs:
           main();
           NODE
 
+      - name: Configure release bot git identity
+        id: oidc_git_identity
+        if: ${{ steps.oidc_session.outputs.app_slug != '' && steps.oidc_session.outputs.bot_user_id != '' && steps.oidc_session.outputs.hold != 'true' && steps.version_hold.outputs.hold != 'true' }}
+        shell: bash
+        env:
+          APP_SLUG: ${{ steps.oidc_session.outputs.app_slug }}
+          BOT_USER_ID: ${{ steps.oidc_session.outputs.bot_user_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${BOT_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+
       - name: Create Release Pull Request or prepare a deployable release
         id: changesets
-        if: ${{ steps.version_hold.outputs.hold != 'true' }}
+        if: ${{ steps.oidc_session.outputs.hold != 'true' && steps.version_hold.outputs.hold != 'true' }}
         uses: changesets/action@63a615b9cd06ba9a3e6d13796c7fbcb080a60a0b # v1 branch
         with:
           version: ${{ inputs.version_command }}
@@ -307,8 +484,8 @@ jobs:
           commit: Version Packages
           title: Version Packages
         env:
-          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
           HUSKY: "0"
           RELEASE_PUBLISH_RESULT_FILE: ${{ runner.temp }}/release-publish-result.json
 
@@ -346,3 +523,58 @@ jobs:
             echo "publish_state=$publish_state"
             echo "should_deploy=$should_deploy"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Release merge queue OIDC hold
+        id: oidc_release_hold
+        if: ${{ always() && steps.oidc_session.outputs.hold_release_token != '' }}
+        shell: bash
+        env:
+          MERGE_QUEUE_URL: ${{ inputs.merge_queue_url }}
+          REPO_ID: ${{ steps.oidc_session.outputs.repo_id }}
+          HOLD_RELEASE_TOKEN: ${{ steps.oidc_session.outputs.hold_release_token }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          async function main() {
+            const explicitRaw = (process.env.MERGE_QUEUE_URL ?? "").trim();
+            const rawUrl = explicitRaw !== "" ? explicitRaw : "https://merge-queue.webpresso.ai";
+            let parsed;
+            try {
+              parsed = new URL(rawUrl);
+            } catch {
+              console.log("::warning::Skipping hold release due to invalid merge_queue_url.");
+              return;
+            }
+            if (parsed.protocol !== "https:") {
+              console.log("::warning::Skipping hold release because merge_queue_url is not https://.");
+              return;
+            }
+            const baseUrl = rawUrl.replace(/\/+$/u, "");
+            const token = (process.env.HOLD_RELEASE_TOKEN ?? "").trim();
+            const repoId = Number(process.env.REPO_ID ?? "");
+            if (!token || !Number.isInteger(repoId) || repoId <= 0) {
+              return;
+            }
+            try {
+              const res = await fetch(`${baseUrl}/api/v1/oidc/release-session/release`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                  "User-Agent": "webpresso-github-actions/1.0",
+                },
+                body: JSON.stringify({ repoId, holdReleaseToken: token }),
+                signal: AbortSignal.timeout(5000),
+              });
+              if (res.ok || res.status === 404 || res.status === 409) {
+                return;
+              }
+              console.log(`::warning::Merge queue hold release returned HTTP ${res.status}.`);
+            } catch (error) {
+              const reason = error instanceof Error ? error.name : "RequestError";
+              console.log(`::warning::Merge queue hold release failed (${reason}).`);
+            }
+          }
+
+          main();
+          NODE
