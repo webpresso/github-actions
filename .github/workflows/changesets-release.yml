@@ -355,7 +355,7 @@ jobs:
           persist-credentials: false
           token: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
 
-      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@f9047de30cb95d1f7ca476ec23ef46c93ac6491d
+      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@d0cdb1d61810f3d14050ad67cc68abdb918a82b5
         with:
           package-manager-cache: "false"
 
