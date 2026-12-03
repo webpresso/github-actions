@@ -1564,6 +1564,60 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     );
   });
 
+  it("configures self-hosted pnpm store only when store parent is writable and store_dir unset", () => {
+    const action = loadYaml(ACTION_TOOLCHAIN);
+    const runs = asRecord(action["runs"], "setup-webpresso-toolchain runs");
+    const steps = Array.isArray(runs["steps"]) ? runs["steps"] : [];
+    const storeStep = steps.find(
+      (step) =>
+        typeof step === "object" &&
+        step !== null &&
+        (step as Record<string, unknown>)["name"] === "Configure self-hosted pnpm store",
+    ) as Record<string, unknown> | undefined;
+    expect(storeStep).toBeDefined();
+    const storeScript = String(storeStep?.["run"] ?? "");
+    expect(storeScript).toInclude("/home/runner/_work/_pnpm-store");
+
+    const runStore = (env: Record<string, string>) => {
+      const dir = makeTempDir("gha-pnpm-store-");
+      const envFile = join(dir, "github_env");
+      writeFileSync(envFile, "", "utf8");
+      const stdout = execFileSync("bash", ["-c", storeScript], {
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          GITHUB_ENV: envFile,
+          ...env,
+        },
+        encoding: "utf8",
+      });
+      const githubEnv = execFileSync("cat", [envFile], { encoding: "utf8" });
+      return { dir, stdout, githubEnv };
+    };
+
+    const missingParent = runStore({
+      WP_CI_PNPM_STORE_DIR: "/nonexistent-work-dir-for-test/_pnpm-store",
+      pnpm_config_store_dir: "",
+    });
+    expect(missingParent.githubEnv).toBe("");
+
+    const writableBase = makeTempDir("gha-pnpm-work-");
+    const writableStore = join(writableBase, "_pnpm-store");
+    const configured = runStore({
+      WP_CI_PNPM_STORE_DIR: writableStore,
+      pnpm_config_store_dir: "",
+    });
+    expect(configured.githubEnv).toBe(
+      `pnpm_config_store_dir=${writableStore}\npnpm_config_verify_store_integrity=false\npnpm_config_prefer_offline=true\n`,
+    );
+    expect(configured.stdout).toInclude(`pnpm store configured at ${writableStore}`);
+
+    const alreadySet = runStore({
+      WP_CI_PNPM_STORE_DIR: writableStore,
+      pnpm_config_store_dir: "/custom/store",
+    });
+    expect(alreadySet.githubEnv).toBe("");
+  });
+
   it("skips caller verify step in cloudflare-preview.yml when mode is destroy", () => {
     const workflow = loadYaml(WORKFLOW_PREVIEW);
     const verifyStep = findStepById(workflow, "verify");
