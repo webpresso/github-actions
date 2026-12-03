@@ -1,6 +1,7 @@
 ---
 type: blueprint
-status: planned
+status: completed
+completed_at: '2026-12-03'
 complexity: S
 created: '2026-12-03'
 last_updated: '2026-12-03'
@@ -56,7 +57,7 @@ Eliminate static per-repository MERGE_QUEUE_ADMIN_TOKEN, MERGE_QUEUE_GH_APP_ID, 
 #### Task 1.1: Add Zero-Secret OIDC release-session acquisition, ::add-mask:: protection, normalized origin audience, dynamic bot identity, and idempotent hold release to changesets-release.yml
 <!-- wp-blueprint-task-v1 {"id":"e7b9a5f0-7aaa-43cd-859d-fff523880b8d","ref":"1.1"} -->
 
-**Status:** todo
+**Status:** done
 **Wave:** 1
 **Lane:** github-actions
 **Depends:** None
@@ -65,9 +66,9 @@ Eliminate static per-repository MERGE_QUEUE_ADMIN_TOKEN, MERGE_QUEUE_GH_APP_ID, 
 Modify .github/workflows/changesets-release.yml to declare id-token: write in job permissions (documented as a caller SHA-upgrade permissions requirement when callers specify explicit permissions) and add an oidc_session step gated strictly on inputs.github_app_id == '' && secrets.github_app_private_key == '' && secrets.merge_queue_token == ''. In oidc_session, if ACTIONS_ID_TOKEN_REQUEST_URL is present: validate and normalize MERGE_QUEUE_URL (default https://merge-queue.webpresso.ai, require https:// protocol, strip trailing slashes), derive OIDC audience = new URL(normalizedUrl).origin, mint the OIDC JWT and emit ::add-mask:: for it, then POST ${normalizedUrl}/api/v1/oidc/release-session with Authorization: Bearer <oidc_jwt>, Content-Type: application/json, User-Agent: webpresso-github-actions/1.0, and body '{}' (10s timeout). Parse JSON { ok: true, repoId, hold, holdReleaseToken?, token, expiresAt, appSlug, botUserId }. If merge_queue_url input was empty AND HTTP 404 returns error === 'unregistered_repository', emit ran=false and fall back cleanly to GITHUB_TOKEN; on all other 4xx (401/403/404-route/429), 5xx, invalid JSON, or network errors, fail the job loudly. Before writing GITHUB_OUTPUT, emit ::add-mask:: on token AND holdReleaseToken, export ran=true, repo_id, hold, hold_release_token, app_token, app_slug, and bot_user_id. Skip version-pr-hold when oidc_session.outputs.ran == 'true' (preserving legacy merge_queue_token callers unchanged), pass oidc_session.outputs.app_token (or legacy app_token) to actions/checkout and changesets/action, set dynamic git config user.name "${app_slug}[bot]" and user.email "${bot_user_id}+${app_slug}[bot]@users.noreply.github.com", and add an if: always() && steps.oidc_session.outputs.hold_release_token != '' post-step calling POST ${normalizedUrl}/api/v1/oidc/release-session/release with Authorization: Bearer ${hold_release_token}, User-Agent: webpresso-github-actions/1.0, body { repoId, holdReleaseToken } treating 200/404/409 as clean and logging transient 5xx/network errors as warnings so cleanup never breaks a succeeded release.
 
 **Acceptance:**
-- [ ] Job permissions declare id-token: write; oidc_session runs ONLY when github_app_id, github_app_private_key, AND merge_queue_token are all empty, leaving legacy merge_queue_token and static-App callers untouched.
-- [ ] MERGE_QUEUE_URL is validated as https://, trailing slashes stripped, and OIDC audience derived dynamically from new URL(normalizedUrl).origin; ::add-mask:: is emitted for the OIDC JWT, returned app_token, and hold_release_token prior to writing GITHUB_OUTPUT.
-- [ ] Broker contract POST /api/v1/oidc/release-session and /release uses explicit User-Agent: webpresso-github-actions/1.0, distinguishes default-URL unregistered_repository 404 fallback from fail-closed 401/403/429/5xx, sets dynamic <appSlug>[bot] git identity, and always() hold cleanup is idempotent and warning-only.
+- [x] Job permissions declare id-token: write; oidc_session runs ONLY when github_app_id, github_app_private_key, AND merge_queue_token are all empty, leaving legacy merge_queue_token and static-App callers untouched.
+- [x] MERGE_QUEUE_URL is validated as https://, trailing slashes stripped, and OIDC audience derived dynamically from new URL(normalizedUrl).origin; ::add-mask:: is emitted for the OIDC JWT, returned app_token, and hold_release_token prior to writing GITHUB_OUTPUT.
+- [x] Broker contract POST /api/v1/oidc/release-session and /release uses explicit User-Agent: webpresso-github-actions/1.0, distinguishes default-URL unregistered_repository 404 fallback from fail-closed 401/403/429/5xx, sets dynamic <appSlug>[bot] git identity, and always() hold cleanup is idempotent and warning-only.
 
 ## Wave 2: 2
 
@@ -76,7 +77,7 @@ Modify .github/workflows/changesets-release.yml to declare id-token: write in jo
 #### Task 2.1: Extend test/workflow-shape.test.ts for Zero-Secret OIDC release-session contract and pass QA
 <!-- wp-blueprint-task-v1 {"id":"818cbf26-6cc7-417e-9d40-1924a646dca7","ref":"2.1"} -->
 
-**Status:** todo
+**Status:** done
 **Wave:** 2
 **Lane:** qa
 **Depends:** Task 1.1
@@ -86,8 +87,8 @@ Modify .github/workflows/changesets-release.yml to declare id-token: write in jo
 Update test/workflow-shape.test.ts to assert id-token: write permission, oidc_session gating on github_app_id == '' && github_app_private_key == '' && merge_queue_token == '', https:// URL validation and trailing-slash stripping with origin-derived OIDC audience, ::add-mask:: emission for OIDC JWT / token / holdReleaseToken, explicit User-Agent: webpresso-github-actions/1.0, extracted-script tests covering default-URL 404 unregistered_repository fallback, default-URL 401/403/5xx/network fail-closed, explicit merge_queue_url fail-closed, version-pr-hold skip when OIDC runs vs preservation when merge_queue_token is passed, dynamic bot identity outputs, always() cleanup gating for non-empty vs empty hold_release_token plus idempotent 404/409/warning-only 5xx handling, preserved legacy XOR partial-credential checks, and accurate heredoc counts. Run bun test / pnpm test, wp format --check --files .github/workflows/changesets-release.yml test/workflow-shape.test.ts, and wp ci-preflight.
 
 **Acceptance:**
-- [ ] All assertions in test/workflow-shape.test.ts and test/require-checks-gating.test.ts pass under bun test and pnpm test covering every success, fallback, fail-closed, masking, hold-skip, and cleanup path.
-- [ ] wp format --check and wp ci-preflight pass cleanly prior to review gate.
+- [x] All assertions in test/workflow-shape.test.ts and test/require-checks-gating.test.ts pass under bun test and pnpm test covering every success, fallback, fail-closed, masking, hold-skip, and cleanup path.
+- [x] wp format --check and wp ci-preflight pass cleanly prior to review gate.
 
 ## Trust Dossier
 
