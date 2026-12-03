@@ -485,6 +485,8 @@ jobs:
           createGithubReleases: false
           commit: Version Packages
           title: Version Packages
+          commitMode: ${{ (steps.app_token.outputs.token != '' || steps.oidc_session.outputs.app_token != '') && 'github-api' || 'git-cli' }}
+          setupGitUser: ${{ steps.app_token.outputs.token == '' && steps.oidc_session.outputs.app_token == '' }}
         env:
           GITHUB_TOKEN: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
           NODE_AUTH_TOKEN: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}

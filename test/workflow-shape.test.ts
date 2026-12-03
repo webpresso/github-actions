@@ -1146,6 +1146,12 @@ describe("changesets-release App token and merge-queue hold", () => {
     const changesets = findStepById(workflow, "changesets");
     expect(dig(changesets, "env", "GITHUB_TOKEN")).toBe(expectedTokenExpr);
     expect(dig(changesets, "env", "NODE_AUTH_TOKEN")).toBe(expectedTokenExpr);
+    expect(dig(changesets, "with", "commitMode")).toBe(
+      "${{ (steps.app_token.outputs.token != '' || steps.oidc_session.outputs.app_token != '') && 'github-api' || 'git-cli' }}",
+    );
+    expect(dig(changesets, "with", "setupGitUser")).toBe(
+      "${{ steps.app_token.outputs.token == '' && steps.oidc_session.outputs.app_token == '' }}",
+    );
   });
 
   it("binds version-pr-hold via env vars, gates changesets/action, and keeps publish_result safe when skipped", () => {
