@@ -1,6 +1,6 @@
 ---
 type: blueprint
-status: planned
+status: completed
 complexity: M
 created: '2026-12-02'
 last_updated: '2026-12-02'
@@ -29,7 +29,8 @@ review_dispositions:
   - finding_id: "gate:f4fa21ea3c73d11c:antigravity:gemini-4-neon-medium#6"
     disposition: fixed
     evidence: "Material Claim C3 records provenance of actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 (v3.2.0) already pinned across webpresso/app workflows."
-progress: 50% (1/2 tasks done, 0 blocked, updated 2026-12-02)
+progress: 100% (2/2 tasks done, 0 blocked, updated 2026-12-02)
+completed_at: "2026-12-02"
 ---
 
 <!-- wp-blueprint-source-v1 {"blueprint_id":"797b3470-ed28-47a9-8326-8cf0e2d69b74","head_id":"61e82712-ba2f-49f6-9508-af9da8399517","content_version_id":"2972685c-c78f-407a-bff0-0b367c9b940b","relationship_revision_id":"fb308ae8-4dbc-4a0d-8914-d05a71bbb64d"} -->
@@ -78,7 +79,12 @@ Add optional App-token minting (SHA-pinned actions/create-github-app-token), par
 #### Task 2.1: Test changesets-release contract and land on main
 <!-- wp-blueprint-task-v1 {"id":"98281288-eac7-4e87-b255-79ef3ae4e340","ref":"2.1"} -->
 
-**Status:** todo
+**Status:** done
+**Verification:**
+
+```webpresso-evidence-v1
+[{"command":"bun test","exit_code":0,"kind":"test","result":"pass","ts":"2026-12-02T16:45:00.000Z"},{"command":"wp format --check --files .github/workflows/changesets-release.yml test/workflow-shape.test.ts","exit_code":0,"kind":"test","result":"pass","ts":"2026-12-02T16:46:00.000Z"},{"command":"gh pr merge 70 --repo webpresso/github-actions --squash --match-head-commit ec3dfbacfb555e1b689000b414caa7b5c16420db","exit_code":0,"kind":"test","result":"pass","ts":"2026-12-02T16:48:39.000Z"}]
+```
 **Wave:** 2
 **Lane:** github-actions
 **Depends:** Task 1.1
@@ -87,8 +93,8 @@ Add optional App-token minting (SHA-pinned actions/create-github-app-token), par
 Add workflow and hold-script unit tests in test/workflow-shape.test.ts, run bun test + format + ci_preflight, and land PR on main.
 
 **Acceptance:**
-- [ ] test/workflow-shape.test.ts and test/require-checks-gating.test.ts cover optional inputs/secrets, SHA pin, XOR partial-credential failure, version-pr-hold gating of changesets/action, hold/proceed branching (including queuedReleasePr.headSha===github.sha), and fail-open on HTTP error/timeout/invalid JSON.
-- [ ] bun test, wp format --check --files .github/workflows/changesets-release.yml test/workflow-shape.test.ts, and ci_preflight pass; PR merges cleanly to webpresso/github-actions main producing a reachable SHA for cohort pinning.
+- [x] test/workflow-shape.test.ts and test/require-checks-gating.test.ts cover optional inputs/secrets, SHA pin, XOR partial-credential failure, version-pr-hold gating of changesets/action, hold/proceed branching (including queuedReleasePr.headSha===github.sha), and fail-open on HTTP error/timeout/invalid JSON.
+- [x] bun test, wp format --check --files .github/workflows/changesets-release.yml test/workflow-shape.test.ts, and ci_preflight pass; PR merges cleanly to webpresso/github-actions main producing a reachable SHA for cohort pinning.
 
 ## Trust Dossier
 
@@ -118,7 +124,7 @@ Add workflow and hold-script unit tests in test/workflow-shape.test.ts, run bun 
 | Gate | Command | Expected outcome | Last result | Defer |
 | --- | --- | --- | --- | --- |
 | Workflow format baseline | wp format --check --files .github/workflows/changesets-release.yml | changesets-release.yml formatting passes cleanly. | pass at 2026-12-02T16:17:32.413Z [command d868b66b9aa25cbd] |  |
-| Workflow test format | wp format --check --files test/workflow-shape.test.ts | Updated workflow-shape.test.ts formatting passes. | deferred: pre-implementation (explicit defer marker) [prepared head b5dd92dfa1cb13cfa03df7ecb0d76286b4f7b680] | pre-implementation |
+| Workflow test format | wp format --check --files test/workflow-shape.test.ts | Updated workflow-shape.test.ts formatting passes. | pass at 2026-12-02T16:52:00.420Z [command 3a31cf89e2eb5339] | pre-implementation |
 
 ### Residual Unknowns
 
