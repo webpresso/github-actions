@@ -12,7 +12,7 @@ import {
 } from "./helpers.ts";
 
 const SETUP_WP_ACTION_BEHAVIOR_SHA256 =
-  "1a0b98e411b23d1692d8d88560d5688d2ca0fd01a048e754db48724127464476";
+  "14da1f3a2e79de9469a31fdc745acfca7b328294e1197695e1bc7416e19e019a";
 const ACTION_BEHAVIOR_SHA256 = "226fb833d1f3500309e528bc0c0872f774f6f435afced4f1757c2808a6fa8dfb";
 
 const readme = readRepoFile(README_PATH);
@@ -109,7 +109,7 @@ describe("setup-wp current information", () => {
   });
 
   it("M4 documents current exports and fail-closed catalog behavior", () => {
-    const exports = [...packageRootScript.matchAll(/echo "([A-Z_]+)=/gu)]
+    const exports = [...packageRootScript.matchAll(/append_github_env "([A-Z_]+)"/gu)]
       .map((match) => match[1])
       .filter((name): name is string => name !== undefined);
     expect(exports).toStrictEqual(["WEBPRESSO_PACKAGE_ROOT", "NODE_PATH"]);

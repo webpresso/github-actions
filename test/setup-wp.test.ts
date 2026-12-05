@@ -181,7 +181,7 @@ describe("setup-wp package root", () => {
     // must not point wp at a package root it never extracted.
     const install = installScript();
     expect(install.indexOf('"${WP_PACKAGE_ROOT}" != "true"')).toBeLessThan(
-      install.indexOf("WEBPRESSO_PACKAGE_ROOT="),
+      install.indexOf('append_github_env "WEBPRESSO_PACKAGE_ROOT"'),
     );
     for (const name of ["WEBPRESSO_AGENT_KIT_ROOT", "WP_AGENT_KIT_PACKAGE_ROOT"]) {
       expect(install, `${name} is a retired env name`).not.toInclude(name);
@@ -216,5 +216,50 @@ describe("setup-wp package root", () => {
     expect(action).not.toHaveProperty("inputs.github-token");
     expect(dig(action, "inputs", "package-root-repo")).toBeUndefined();
     expect(dig(action, "inputs", "package-root-ref")).toBeUndefined();
+  });
+
+  it("refuses newline injection when writing GITHUB_ENV or GITHUB_PATH", () => {
+    const cacheRoot = makeTempDir("setup-wp-newline-cache-");
+    const versionDir = join(cacheRoot, "wp", "9.9.9", TOOL_ARCH);
+    mkdirSync(versionDir, { recursive: true });
+    const cachedBinary = join(versionDir, "wp");
+    const cachedBody = "#!/bin/sh\nexit 0\n";
+    writeFileSync(cachedBinary, cachedBody);
+    chmodSync(cachedBinary, 0o755);
+    writeFileSync(
+      join(versionDir, "wp.sha256"),
+      `${createHash("sha256").update(cachedBody).digest("hex")}\n`,
+    );
+
+    const { result, githubEnv, githubPath } = runScript(installScript(), {
+      WP_VERSION: "9.9.9",
+      WP_RELEASE_REPO: "webpresso/does-not-exist",
+      WP_CHECKSUM: "",
+      WP_PACKAGE_ROOT: "false",
+      RUNNER_TOOL_CACHE: `${cacheRoot}\nEVIL_VAR=injected`,
+    });
+
+    // RUNNER_TOOL_CACHE with a newline misses cache and fails download or refuses
+    // directly if cached_dir has a newline; test direct injection via NODE_PATH on
+    // a cache hit with package-root=true.
+    expect(result.status).not.toBe(0);
+
+    mkdirSync(join(versionDir, "package-root", "catalog"), { recursive: true });
+    writeFileSync(join(versionDir, "package-root", "catalog", "x"), "x\n");
+    const pkgRun = runScript(installScript(), {
+      WP_VERSION: "9.9.9",
+      WP_RELEASE_REPO: "webpresso/does-not-exist",
+      WP_CHECKSUM: "",
+      WP_PACKAGE_ROOT: "true",
+      RUNNER_TOOL_CACHE: cacheRoot,
+      NODE_PATH: "/safe/path\nLD_PRELOAD=/tmp/evil.so",
+    });
+
+    expect(pkgRun.result.status).toBe(22);
+    expect(pkgRun.result.stdout).toInclude("refusing to write NODE_PATH containing newline");
+    expect(pkgRun.githubEnv).not.toInclude("LD_PRELOAD");
+    expect(pkgRun.githubPath).toBe(`${versionDir}\n`);
+    expect(githubEnv).toBe("");
+    expect(githubPath).toBe("");
   });
 });

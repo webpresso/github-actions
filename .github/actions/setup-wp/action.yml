@@ -125,6 +125,29 @@ runs:
           fi
         }
 
+        append_github_path() {
+          local value="$1"
+          if [[ "${value}" == *$'\n'* || "${value}" == *$'\r'* ]]; then
+            echo "::error::refusing to write path containing newline to GITHUB_PATH"
+            exit 22
+          fi
+          {
+            printf '%s\n' "${value}"
+          } >> "${GITHUB_PATH}"
+        }
+
+        append_github_env() {
+          local key="$1"
+          local value="$2"
+          if [[ "${value}" == *$'\n'* || "${value}" == *$'\r'* ]]; then
+            echo "::error::refusing to write ${key} containing newline to GITHUB_ENV"
+            exit 22
+          fi
+          {
+            printf '%s=%s\n' "${key}" "${value}"
+          } >> "${GITHUB_ENV}"
+        }
+
         # Compiled wp's embedded TypeScript 7 worker materializes its native
         # runtime under ${WP_STATE_ROOT:-<default-data-dir>}/cache/typescript7
         # and refuses any non-sticky group/world-writable ancestor (0022 without
@@ -185,7 +208,7 @@ runs:
             local state_root
             state_root="$(mktemp -d /tmp/webpresso-state.XXXXXX)"
             chmod 700 "${state_root}"
-            echo "WP_STATE_ROOT=${state_root}" >> "${GITHUB_ENV}"
+            append_github_env "WP_STATE_ROOT" "${state_root}"
             echo "setup-wp: provisioned private WP_STATE_ROOT=${state_root} (default state root has a non-sticky writable ancestor)"
           fi
         }
@@ -233,8 +256,8 @@ runs:
             cache_hit=true
             echo "setup-wp: tool-cache hit for wp ${WP_VERSION} (${tool_arch}) at ${cache_root}"
             echo "setup-wp: cached wp sha256 verified"
-            echo "${cached_dir}" >> "${GITHUB_PATH}"
-            echo "WP_INSTALL_DIR=${cached_dir}" >> "${GITHUB_ENV}"
+            append_github_path "${cached_dir}"
+            append_github_env "WP_INSTALL_DIR" "${cached_dir}"
             ensure_safe_state_root
             if [[ "${WP_PACKAGE_ROOT}" != "true" ]]; then
               exit 0
@@ -422,8 +445,8 @@ runs:
               rm -rf "${cache_stage}" 2>/dev/null || true
             fi
 
-            echo "${install_dir}" >> "${GITHUB_PATH}"
-            echo "WP_INSTALL_DIR=${install_dir}" >> "${GITHUB_ENV}"
+            append_github_path "${install_dir}"
+            append_github_env "WP_INSTALL_DIR" "${install_dir}"
             ensure_safe_state_root
             echo "setup-wp: installed wp ${WP_VERSION} (${archive_name}) to ${install_dir}"
             package_root_src="${install_root}/package-root"
@@ -464,27 +487,13 @@ runs:
           exit 12
         fi
 
-        # The package root ships CODE but no node_modules, and some wp surfaces
-        # need a real runtime dependency rather than only bundled source: `wp
-        # audit package-surface --full` resolves `secretlint` out of the package
-        # root and fails closed when it is absent. Installing wp from npm used
-        # to provide that tree implicitly; the binary + package-root model does
-        # not, so consumer repos lost audits that used to pass (webpresso/
-        # framework #90: "secretlint is unavailable for package-surface audit").
-        #
-        # Restore the dependency tree the npm install model gave for free.
-        # --omit=dev because only runtime deps are declared as needed;
-        # --ignore-scripts because a CI consumer must never execute a
-        # dependency's lifecycle script; failure is a warning, not fatal —
-        # every wp surface that does NOT need a runtime dep must keep working
-        # on a network-flaky runner exactly as it does today.
-        if [[ -f "${package_root}/package.json" ]]; then
-          if npm install --omit=dev --ignore-scripts --no-audit --no-fund \
-              --prefix "${package_root}" >/dev/null 2>&1; then
-            echo "package root: runtime dependencies installed"
-          else
-            echo "::warning::package-root runtime dependency install failed; wp surfaces needing a runtime dep (e.g. audit package-surface --full) will fail closed."
-          fi
+        # Release archives (wp >= 0.0.26) bundle lockfile-pinned, SRI-verified
+        # runtime dependencies under package-root/node_modules/. Never run an
+        # unpinned ad-hoc `npm install` during CI setup.
+        if [[ -d "${package_root}/node_modules" ]]; then
+          echo "package root: bundled runtime dependencies present"
+        elif [[ -f "${package_root}/package.json" ]]; then
+          echo "::warning::package-root/node_modules is absent; wp surfaces needing a runtime dep (e.g. audit package-surface --full) will fail closed."
         fi
 
         # Node module layout so createRequire(cwd).resolve() keeps working.
@@ -496,10 +505,8 @@ runs:
         rm -rf "${modules_root}/@webpresso/agent-kit"
         ln -s "${package_root}" "${modules_root}/@webpresso/agent-kit"
 
-        {
-          echo "WEBPRESSO_PACKAGE_ROOT=${package_root}"
-          echo "NODE_PATH=${modules_root}${NODE_PATH:+:${NODE_PATH}}"
-        } >> "${GITHUB_ENV}"
+        append_github_env "WEBPRESSO_PACKAGE_ROOT" "${package_root}"
+        append_github_env "NODE_PATH" "${modules_root}${NODE_PATH:+:${NODE_PATH}}"
         echo "package root: ${WP_RELEASE_REPO} v${WP_VERSION} (public, tokenless)"
 
     # Sign-in floor stays at 0.0.24; 0.0.27+ releases satisfy it and sign in via `wp auth ci`.

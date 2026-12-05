@@ -488,7 +488,7 @@ describe("pin consistency", () => {
     expect([...new Set(references)]).toStrictEqual([SETUP_WP_USES]);
   });
 
-  it("every setup-wp step installs the caller's wp_version and forwards only wp_entitlement", () => {
+  it("every setup-wp step installs the caller's wp_version and forwards wp_auth and wp_entitlement", () => {
     // self-test.yml's remote-pin job is not a caller surface; its fixed
     // version is asserted by its own test below.
     const callerPaths = workflowAndActionPaths().filter((path) => path !== WORKFLOW_SELF_TEST);
@@ -502,10 +502,9 @@ describe("pin consistency", () => {
     );
     expect(setupWpSteps.map(([path]) => path)).toStrictEqual([...SETUP_WP_WORKFLOWS].sort());
     for (const [path, step] of setupWpSteps) {
-      // version and entitlement only: auth stays setup-wp's default (auto), so
-      // a pre-floor caller is unchanged and a login-only one signs in.
       expect(step["with"], path).toStrictEqual({
         version: SETUP_WP_VERSION_EXPRESSION,
+        auth: "${{ inputs.wp_auth }}",
         entitlement: SETUP_WP_ENTITLEMENT_EXPRESSION,
       });
     }
@@ -515,12 +514,17 @@ describe("pin consistency", () => {
 // Wave 2 of blueprint setup-wp-account-auth: the reusable workflows expose
 // the login-only caller surface while every pre-floor caller keeps working.
 describe("login-only wp caller surface", () => {
-  it("every wp workflow declares an optional wp_version input with one shared default", () => {
+  it("every wp workflow declares optional wp_version and wp_auth inputs with shared defaults", () => {
     for (const path of SETUP_WP_WORKFLOWS) {
       const input = dig(workflowCallInputs(loadYaml(path)), WP_VERSION_INPUT);
       expect(dig(input, "type"), path).toBe("string");
       expect(dig(input, "required"), path).toBe(false);
       expect(dig(input, "default"), path).toBe(setupWpVersionDefault());
+
+      const authInput = dig(workflowCallInputs(loadYaml(path)), "wp_auth");
+      expect(dig(authInput, "type"), path).toBe("string");
+      expect(dig(authInput, "required"), path).toBe(false);
+      expect(dig(authInput, "default"), path).toBe("auto");
     }
   });
 
