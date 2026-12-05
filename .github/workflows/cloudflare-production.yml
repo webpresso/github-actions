@@ -85,15 +85,15 @@ on:
         required: false
         default: ubuntu-latest
         type: string
-      # Optional WITH A DEFAULT, deliberately: a caller moving its pin keeps a
-      # pre-login wp and selects the login-only release (0.0.24 or later) by
-      # this input, so the pin can move before that release exists. Forwarded
-      # verbatim to setup-wp `version`, whose exact-semver check is the only
-      # guard. The default must publish install archives (0.0.16 or later).
+      # Optional WITH A DEFAULT, deliberately: defaults to the published 0.0.27
+      # login-only release (which signs in with the job's GitHub OIDC token
+      # via setup-wp `auth: auto`). Callers may still pin another exact semver
+      # forwarded verbatim to setup-wp `version`, whose exact-semver check is
+      # the only guard. Must publish install archives (0.0.16 or later).
       wp_version:
         description: "Exact wp release semver installed by setup-wp; 0.0.24 or later is login-only and signs in with the job's GitHub OIDC token"
         required: false
-        default: "0.0.21"
+        default: "0.0.27"
         type: string
     secrets:
       ci_secret_provider_token:
@@ -256,7 +256,31 @@ jobs:
           INSTALL_COMMAND: ${{ inputs.install_command }}
         run: |
           set -euo pipefail
-          bash -leo pipefail -c "$INSTALL_COMMAND"
+          if bash -leo pipefail -c "$INSTALL_COMMAND"; then
+            exit 0
+          else
+            status=$?
+          fi
+          if [[ "${WP_CI_CACHE_ACTIVE:-}" == "true" ]]; then
+            echo "::warning::Caller install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with pnpm_config_verify_store_integrity=true."
+            if [[ -n "${GITHUB_ENV:-}" ]]; then
+              {
+                echo "WP_CI_CACHE_ACTIVE="
+                echo "pnpm_config_registry=https://registry.npmjs.org/"
+                echo "npm_config_registry=https://registry.npmjs.org/"
+                echo "pnpm_config_verify_store_integrity=true"
+                echo "npm_config_verify_store_integrity=true"
+              } >> "${GITHUB_ENV}"
+            fi
+            env -u WP_CI_CACHE_ACTIVE \
+              pnpm_config_registry="https://registry.npmjs.org/" \
+              npm_config_registry="https://registry.npmjs.org/" \
+              pnpm_config_verify_store_integrity="true" \
+              npm_config_verify_store_integrity="true" \
+              bash -leo pipefail -c "$INSTALL_COMMAND"
+            exit $?
+          fi
+          exit "${status}"
 
       - name: Run caller verify block
         id: verify

@@ -843,7 +843,7 @@ describe("toolchain exceptions", () => {
   // setup-wp-auth.test.ts. This job proves the one branch a stub cannot: the
   // in-repo action installs a real published pre-login release with auth auto
   // and NO id-token, and leaves the job signed out and unchanged.
-  it("self-test.yml proves the setup-wp sign-in skip path live without an id-token", () => {
+  it("self-test.yml proves the setup-wp live install and skip path without an id-token", () => {
     const workflow = loadYaml(WORKFLOW_SELF_TEST);
     expect(dig(workflow, "permissions", "id-token")).toBeUndefined();
 
@@ -857,8 +857,8 @@ describe("toolchain exceptions", () => {
     expect(dig(checkout, "with", "persist-credentials")).toBe(false);
     const setup = steps.find((step) => step["uses"] === "./.github/actions/setup-wp");
     expect(setup, "the job must run the in-repo action").toBeDefined();
-    expect(digString(setup, "with", "version")).toBe("0.0.21");
-    expect(digString(setup, "with", "auth")).toBe("auto");
+    expect(digString(setup, "with", "version")).toBe(setupWpVersionDefault());
+    expect(digString(setup, "with", "auth")).toBe("none");
     expect(dig(setup, "with", "entitlement")).toBeUndefined();
 
     const assertion = steps
@@ -870,14 +870,8 @@ describe("toolchain exceptions", () => {
     expect(assertion).toInclude("WEBPRESSO_HOME");
   });
 
-  // Reachability and the pinned commit's sign-in floor are properties of the
-  // remote repository, not of this YAML, so they are proven at runtime: this
-  // job resolves the very pin the reusable workflows use and installs 0.0.23
-  // (pre-login, no `wp auth ci`) with auth auto and no id-token. A pin whose
-  // floor is 0.0.23 or lower would demand an id-token there and fail with
-  // exit 17. This binds the job to the workflows' pin so the runtime proof
-  // cannot silently stop covering it.
-  it("self-test.yml resolves the reusable workflows' setup-wp pin and proves its 0.0.24 floor", () => {
+  // Reachability and live install at the pinned setup-wp SHA without an id-token.
+  it("self-test.yml resolves the reusable workflows' setup-wp pin at the default release", () => {
     const workflow = loadYaml(WORKFLOW_SELF_TEST);
     const job = dig(workflow, "jobs", SETUP_WP_REMOTE_PIN_JOB);
     expect(job, `expected a \`${SETUP_WP_REMOTE_PIN_JOB}\` job`).toBeDefined();
@@ -891,8 +885,8 @@ describe("toolchain exceptions", () => {
     ).toBe(false);
     const setup = steps.find((step) => step["uses"] === SETUP_WP_USES);
     expect(setup, "the job must run the reusable workflows' exact setup-wp pin").toBeDefined();
-    expect(String(dig(setup, "with", "version"))).toBe("0.0.23");
-    expect(digString(setup, "with", "auth")).toBe("auto");
+    expect(String(dig(setup, "with", "version"))).toBe(setupWpVersionDefault());
+    expect(digString(setup, "with", "auth")).toBe("none");
     expect(dig(setup, "with", "entitlement")).toBeUndefined();
 
     const assertion = steps
@@ -947,8 +941,8 @@ describe("toolchain exceptions", () => {
 
     expect(dig(seed, "needs")).toBe("contract-tests");
     expect(dig(hit, "needs")).toBe("setup-wp-cache-seed");
-    expect(dig(seed, "env", "WP_VERSION")).toBe("0.0.23");
-    expect(dig(hit, "env", "WP_VERSION")).toBe("0.0.23");
+    expect(dig(seed, "env", "WP_VERSION")).toBe(setupWpVersionDefault());
+    expect(dig(hit, "env", "WP_VERSION")).toBe(setupWpVersionDefault());
 
     const seedSteps = stepsOf(seed);
     const hitSteps = stepsOf(hit);
@@ -1197,7 +1191,8 @@ describe("changesets-release App token and merge-queue hold", () => {
     const oidcScript = programs[0]?.body ?? "";
     const holdScript = programs[1]?.body ?? "";
     const releaseScript = programs[2]?.body ?? "";
-    expect(oidcScript).toInclude("AbortSignal.timeout(10000)");
+    expect(oidcScript).toInclude("OIDC_ATTEMPT_TIMEOUT_MS = 10000");
+    expect(oidcScript).toInclude("AbortSignal.timeout(OIDC_ATTEMPT_TIMEOUT_MS)");
     expect(holdScript).toInclude("AbortSignal.timeout(5000)");
     expect(releaseScript).toInclude("AbortSignal.timeout(5000)");
 
@@ -1222,51 +1217,52 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(digString(publishResultStep, "run")).toInclude("should_deploy=false");
   });
 
+  const runInlineOidcScript = (
+    scriptBody: string,
+    preloadSource: string,
+    envOverrides: Record<string, string>,
+    expectFail = false,
+  ): { stdout: string; stderr: string; output: string } => {
+    const directory = makeTempDir("oidc-session-");
+    const scriptPath = join(directory, "script.cjs");
+    const preloadPath = join(directory, "mock.cjs");
+    const outputPath = join(directory, "github-output");
+    writeFileSync(scriptPath, scriptBody);
+    writeFileSync(preloadPath, preloadSource);
+    writeFileSync(outputPath, "");
+
+    try {
+      const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outputPath,
+          MERGE_QUEUE_URL: "",
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/id?sig=1",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok-1",
+          ...envOverrides,
+        },
+      });
+      if (expectFail) throw new Error("Expected script to fail");
+      return { stdout, stderr: "", output: readRepoFile(outputPath) };
+    } catch (err: unknown) {
+      if (!expectFail) throw err;
+      const execErr = err as { status?: number; stdout?: string; stderr?: string };
+      expect(execErr.status).not.toBe(0);
+      return {
+        stdout: execErr.stdout ?? "",
+        stderr: execErr.stderr ?? "",
+        output: readRepoFile(outputPath),
+      };
+    }
+  };
+
   it("executes oidc_session and oidc_release_hold scripts across success, fallback, fail-closed, masking, and cleanup paths", () => {
     const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
     expect(programs.length).toBe(3);
     const oidcScript = programs[0]?.body ?? "";
     const releaseScript = programs[2]?.body ?? "";
-
-    const runInline = (
-      scriptBody: string,
-      preloadSource: string,
-      envOverrides: Record<string, string>,
-      expectFail = false,
-    ): { stdout: string; stderr: string; output: string } => {
-      const directory = makeTempDir("oidc-session-");
-      const scriptPath = join(directory, "script.cjs");
-      const preloadPath = join(directory, "mock.cjs");
-      const outputPath = join(directory, "github-output");
-      writeFileSync(scriptPath, scriptBody);
-      writeFileSync(preloadPath, preloadSource);
-      writeFileSync(outputPath, "");
-
-      try {
-        const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            GITHUB_OUTPUT: outputPath,
-            MERGE_QUEUE_URL: "",
-            ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/id?sig=1",
-            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-tok-1",
-            ...envOverrides,
-          },
-        });
-        if (expectFail) throw new Error("Expected script to fail");
-        return { stdout, stderr: "", output: readRepoFile(outputPath) };
-      } catch (err: unknown) {
-        if (!expectFail) throw err;
-        const execErr = err as { status?: number; stdout?: string; stderr?: string };
-        expect(execErr.status).not.toBe(0);
-        return {
-          stdout: execErr.stdout ?? "",
-          stderr: execErr.stderr ?? "",
-          output: readRepoFile(outputPath),
-        };
-      }
-    };
+    const runInline = runInlineOidcScript;
 
     // 1. Missing OIDC env -> ran=false without fetch
     const noOidc = runInline(
@@ -1339,27 +1335,70 @@ describe("changesets-release App token and merge-queue hold", () => {
     );
     expect(fallback404.output).toContain("ran=false\n");
 
-    // 4. Default URL 500 or explicit URL 404 or non-https -> fails closed (no retry on 500, sanitized error code)
-    const err500 = runInline(
+    // 5. always() release hold script: idempotent on 404/409, warning-only on 500
+    const relOk = runInline(
+      releaseScript,
+      [
+        "global.fetch = async (url, options = {}) => {",
+        '  if (url !== "https://merge-queue.webpresso.ai/api/v1/oidc/release-session/release") throw new Error(url);',
+        '  if (options.headers?.Authorization !== "Bearer 42.lease-secret" || options.headers?.["User-Agent"] !== "webpresso-github-actions/1.0") throw new Error("bad headers");',
+        "  return { ok: false, status: 409, json: async () => ({ ok: true }) };",
+        "};",
+      ].join("\n"),
+      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
+    );
+    expect(relOk.stdout).not.toContain("42.lease-secret");
+    const rel500 = runInline(
+      releaseScript,
+      "global.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });",
+      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
+    );
+    expect(rel500.stdout).toContain("::warning::");
+  }, 15_000);
+
+  it("executes oidc_session retry, immediate 4xx failure, and 3-attempt exhaustion paths", () => {
+    const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
+    expect(programs.length).toBe(3);
+    const oidcScript = programs[0]?.body ?? "";
+
+    // 4. Non-retryable 4xx fails immediately without retry; persistent 500 exhausts 3 attempts with sanitized error code
+    const err403 = runInlineOidcScript(
+      oidcScript,
+      [
+        "let brokerCalls = 0;",
+        "global.fetch = async (url) => {",
+        '  if (url.startsWith("https://token.actions.test/")) return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-403" }) };',
+        "  brokerCalls += 1;",
+        '  if (brokerCalls > 1) throw new Error("should not retry HTTP 403");',
+        '  return { ok: false, status: 403, json: async () => ({ error: "forbidden" }) };',
+        "};",
+      ].join("\n"),
+      {},
+      true,
+    );
+    expect(err403.stderr).toContain("failed with HTTP 403 (forbidden).");
+    expect(err403.stderr).not.toContain("oidc-jwt-403");
+
+    const err500 = runInlineOidcScript(
       oidcScript,
       [
         "let brokerCalls = 0;",
         "global.fetch = async (url) => {",
         '  if (url.startsWith("https://token.actions.test/")) return { ok: true, status: 200, json: async () => ({ value: "oidc-jwt-3" }) };',
         "  brokerCalls += 1;",
-        '  if (brokerCalls > 1) throw new Error("should not retry HTTP 500");',
+        '  if (brokerCalls > 3) throw new Error("exceeded 3 attempts on HTTP 500");',
         '  return { ok: false, status: 500, json: async () => ({ error: "internal with spaces; unsafe" }) };',
         "};",
       ].join("\n"),
-      {},
+      { OIDC_RETRY_DELAY_MS: "0" },
       true,
     );
     expect(err500.stderr).toContain("failed with HTTP 500.");
     expect(err500.stderr).not.toContain("unsafe");
     expect(err500.stderr).not.toContain("oidc-jwt-3");
 
-    // 4b. Transient HTTP 502 retries once with a FRESH OIDC JWT (both masked) and succeeds
-    const retryOk = runInline(
+    // 4b. Transient HTTP 502 retries with a FRESH OIDC JWT (both masked) and succeeds
+    const retryOk = runInlineOidcScript(
       oidcScript,
       [
         "let mintCalls = 0;",
@@ -1383,13 +1422,13 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(retryOk.stdout).toContain("::add-mask::oidc-jwt-retry-1\n");
     expect(retryOk.stdout).toContain("::add-mask::oidc-jwt-retry-2\n");
     expect(retryOk.stdout).toContain(
-      "::warning::Webpresso Merge Queue OIDC release-session returned HTTP 502",
+      "::warning::Webpresso Merge Queue OIDC release-session failed (HTTP 502) on attempt 1/3",
     );
     expect(retryOk.output).toContain("ran=true\n");
     expect(retryOk.output).toContain("app_token=ghs_retry_ok\n");
 
-    // 4c. Persistent HTTP 502 fails closed after 1 retry with sanitized error code and zero token leakage
-    const retryFail = runInline(
+    // 4c. Persistent HTTP 502 fails closed after 3 attempts with sanitized error code and zero token leakage
+    const retryFail = runInlineOidcScript(
       oidcScript,
       [
         "let mintCalls = 0;",
@@ -1400,7 +1439,7 @@ describe("changesets-release App token and merge-queue hold", () => {
         "    return { ok: true, status: 200, json: async () => ({ value: `oidc-jwt-fail-${mintCalls}` }) };",
         "  }",
         "  brokerCalls += 1;",
-        '  if (brokerCalls > 2) throw new Error("exceeded single retry");',
+        '  if (brokerCalls > 3) throw new Error("exceeded 3 attempts");',
         '  return { ok: false, status: 502, json: async () => ({ error: "github_bot_lookup_failed" }) };',
         "};",
       ].join("\n"),
@@ -1409,35 +1448,16 @@ describe("changesets-release App token and merge-queue hold", () => {
     );
     expect(retryFail.stdout).toContain("::add-mask::oidc-jwt-fail-1\n");
     expect(retryFail.stdout).toContain("::add-mask::oidc-jwt-fail-2\n");
+    expect(retryFail.stdout).toContain("::add-mask::oidc-jwt-fail-3\n");
     expect(retryFail.stderr).toContain("failed with HTTP 502 (github_bot_lookup_failed).");
     expect(retryFail.stderr).not.toContain("oidc-jwt-fail");
 
-    runInline(
+    runInlineOidcScript(
       oidcScript,
       "global.fetch = async () => { throw new Error('should not fetch http'); };",
       { MERGE_QUEUE_URL: "http://insecure.example.com" },
       true,
     );
-
-    // 5. always() release hold script: idempotent on 404/409, warning-only on 500
-    const relOk = runInline(
-      releaseScript,
-      [
-        "global.fetch = async (url, options = {}) => {",
-        '  if (url !== "https://merge-queue.webpresso.ai/api/v1/oidc/release-session/release") throw new Error(url);',
-        '  if (options.headers?.Authorization !== "Bearer 42.lease-secret" || options.headers?.["User-Agent"] !== "webpresso-github-actions/1.0") throw new Error("bad headers");',
-        "  return { ok: false, status: 409, json: async () => ({ ok: true }) };",
-        "};",
-      ].join("\n"),
-      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
-    );
-    expect(relOk.stdout).not.toContain("42.lease-secret");
-    const rel500 = runInline(
-      releaseScript,
-      "global.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });",
-      { REPO_ID: "42", HOLD_RELEASE_TOKEN: "42.lease-secret" },
-    );
-    expect(rel500.stdout).toContain("::warning::");
   }, 15_000);
 
   it("executes version-pr-hold script across hold, proceed, empty URL, and fail-open cases", () => {
@@ -1621,12 +1641,15 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       "#!/usr/bin/env bash\necho ok > /dev/null\n",
     );
     expect(ok.githubEnv).toBe(
-      "pnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
+      "pnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
     );
   });
 
-  it("configures self-hosted pnpm store only when store parent is writable and store_dir unset", () => {
+  it("configures self-hosted pnpm store and scopes verify_store_integrity=false to empty stores only", () => {
     const action = loadYaml(ACTION_TOOLCHAIN);
+    expect(dig(action, "outputs", "store_started_empty", "value")).toBe(
+      "${{ steps.pnpm_store.outputs.store_started_empty }}",
+    );
     const runs = asRecord(action["runs"], "setup-webpresso-toolchain runs");
     const steps = Array.isArray(runs["steps"]) ? runs["steps"] : [];
     const storeStep = steps.find(
@@ -1636,23 +1659,28 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
         (step as Record<string, unknown>)["name"] === "Configure self-hosted pnpm store",
     ) as Record<string, unknown> | undefined;
     expect(storeStep).toBeDefined();
+    expect(storeStep?.["id"]).toBe("pnpm_store");
     const storeScript = String(storeStep?.["run"] ?? "");
     expect(storeScript).toInclude("/home/runner/_work/_pnpm-store");
 
     const runStore = (env: Record<string, string>) => {
       const dir = makeTempDir("gha-pnpm-store-");
       const envFile = join(dir, "github_env");
+      const outFile = join(dir, "github_output");
       writeFileSync(envFile, "", "utf8");
+      writeFileSync(outFile, "", "utf8");
       const stdout = execFileSync("bash", ["-c", storeScript], {
         env: {
           PATH: process.env["PATH"] ?? "/usr/bin:/bin",
           GITHUB_ENV: envFile,
+          GITHUB_OUTPUT: outFile,
           ...env,
         },
         encoding: "utf8",
       });
       const githubEnv = execFileSync("cat", [envFile], { encoding: "utf8" });
-      return { dir, stdout, githubEnv };
+      const githubOutput = execFileSync("cat", [outFile], { encoding: "utf8" });
+      return { dir, stdout, githubEnv, githubOutput };
     };
 
     const missingParent = runStore({
@@ -1660,23 +1688,40 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       pnpm_config_store_dir: "",
     });
     expect(missingParent.githubEnv).toBe("");
+    expect(missingParent.githubOutput).toBe("store_started_empty=true\n");
 
     const writableBase = makeTempDir("gha-pnpm-work-");
     const writableStore = join(writableBase, "_pnpm-store");
-    const configured = runStore({
+    const configuredEmpty = runStore({
       WP_CI_PNPM_STORE_DIR: writableStore,
       pnpm_config_store_dir: "",
     });
-    expect(configured.githubEnv).toBe(
-      `pnpm_config_store_dir=${writableStore}\npnpm_config_verify_store_integrity=false\npnpm_config_prefer_offline=true\n`,
+    expect(configuredEmpty.githubOutput).toBe("store_started_empty=true\n");
+    expect(configuredEmpty.githubEnv).toBe(
+      `pnpm_config_store_dir=${writableStore}\nnpm_config_store_dir=${writableStore}\npnpm_config_verify_store_integrity=false\nnpm_config_verify_store_integrity=false\npnpm_config_prefer_offline=true\nnpm_config_prefer_offline=true\n`,
     );
-    expect(configured.stdout).toInclude(`pnpm store configured at ${writableStore}`);
+    expect(configuredEmpty.stdout).toInclude(`pnpm store configured at ${writableStore}`);
+
+    // Pre-populated store -> store_started_empty=false and verify_store_integrity=false MUST NOT be exported
+    execFileSync("mkdir", ["-p", writableStore]);
+    writeFileSync(join(writableStore, "v10-marker"), "warm", "utf8");
+    const configuredWarm = runStore({
+      WP_CI_PNPM_STORE_DIR: writableStore,
+      pnpm_config_store_dir: "",
+    });
+    expect(configuredWarm.githubOutput).toBe("store_started_empty=false\n");
+    expect(configuredWarm.githubEnv).toBe(
+      `pnpm_config_store_dir=${writableStore}\nnpm_config_store_dir=${writableStore}\npnpm_config_prefer_offline=true\nnpm_config_prefer_offline=true\n`,
+    );
+    expect(configuredWarm.githubEnv).not.toInclude("pnpm_config_verify_store_integrity=false");
+    expect(configuredWarm.githubEnv).not.toInclude("npm_config_verify_store_integrity=false");
 
     const alreadySet = runStore({
       WP_CI_PNPM_STORE_DIR: writableStore,
       pnpm_config_store_dir: "/custom/store",
     });
     expect(alreadySet.githubEnv).toBe("");
+    expect(alreadySet.githubOutput).toBe("store_started_empty=true\n");
   });
 
   it("skips caller verify step in cloudflare-preview.yml when mode is destroy", () => {
