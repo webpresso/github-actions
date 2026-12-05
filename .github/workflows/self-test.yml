@@ -72,7 +72,7 @@ jobs:
       # Static workflow security analysis (artipacked, excessive-permissions,
       # template-injection, ref-version-mismatch, unpinned-uses). Runs the
       # pinned SHA-256 release binary directly without requiring Docker.
-      - name: Run zizmor on workflows
+      - name: Run zizmor on .github
         env:
           ZIZMOR_VERSION: "1.28.0"
           ZIZMOR_SHA256: "e87b67160194884e375a46a12c57ccc904f762b53845f254fab7f17d98809c09"
@@ -83,7 +83,7 @@ jobs:
             "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
           echo "${ZIZMOR_SHA256}  ${RUNNER_TEMP}/zizmor.tar.gz" | sha256sum -c -
           tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
-          "${RUNNER_TEMP}/zizmor" --persona=regular --format=github -- .github/workflows
+          "${RUNNER_TEMP}/zizmor" --persona=regular --format=github -- .github
 
   # setup-vp falls back to the moving latest release for an unresolved catalog.
   # Capture that value in its own job so the fixed valid routes can prove they
