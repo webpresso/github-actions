@@ -20,6 +20,10 @@ inputs:
     description: "Bun version to install"
     required: false
     default: "1.4.2"
+outputs:
+  store_started_empty:
+    description: "Whether the pnpm store directory was empty before cache restore or install"
+    value: ${{ steps.pnpm_store.outputs.store_started_empty }}
 runs:
   using: composite
   steps:
@@ -49,23 +53,39 @@ runs:
         fi
         {
           echo "pnpm_config_registry=${base}/npm/"
+          echo "npm_config_registry=${base}/npm/"
           echo "WP_CI_CACHE_ACTIVE=true"
         } >> "${GITHUB_ENV}"
         echo "npm registry traffic goes through the in-cluster CI cache."
 
     - name: Configure self-hosted pnpm store
+      id: pnpm_store
       shell: bash
       run: |
         set -euo pipefail
         store_dir="${WP_CI_PNPM_STORE_DIR:-/home/runner/_work/_pnpm-store}"
         store_parent="$(dirname "${store_dir}")"
-        if [ -z "${pnpm_config_store_dir:-}" ] && [ -d "${store_parent}" ] && [ -w "${store_parent}" ]; then
+        check_dir="${pnpm_config_store_dir:-${npm_config_store_dir:-${store_dir}}}"
+        if [ ! -d "${check_dir}" ] || [ -z "$(ls -A "${check_dir}" 2>/dev/null)" ]; then
+          store_started_empty="true"
+        else
+          store_started_empty="false"
+        fi
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          echo "store_started_empty=${store_started_empty}" >> "${GITHUB_OUTPUT}"
+        fi
+        if [ -z "${pnpm_config_store_dir:-}" ] && [ -z "${npm_config_store_dir:-}" ] && [ -d "${store_parent}" ] && [ -w "${store_parent}" ]; then
           {
             echo "pnpm_config_store_dir=${store_dir}"
-            echo "pnpm_config_verify_store_integrity=false"
+            echo "npm_config_store_dir=${store_dir}"
+            if [ "${store_started_empty}" = "true" ]; then
+              echo "pnpm_config_verify_store_integrity=false"
+              echo "npm_config_verify_store_integrity=false"
+            fi
             echo "pnpm_config_prefer_offline=true"
+            echo "npm_config_prefer_offline=true"
           } >> "${GITHUB_ENV}"
-          echo "pnpm store configured at ${store_dir}."
+          echo "pnpm store configured at ${store_dir} (started_empty=${store_started_empty})."
         fi
 
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -80,7 +100,13 @@ runs:
         node-version: ${{ inputs.node-version }}
         package-manager-cache: false
 
+    # Bootstrap Vite+ directly from npmjs so a degraded CI cache proxy (passing
+    # /-/ready while returning 5xx on metadata/tarballs) cannot break setup
+    # before the caller install fallback runs.
     - uses: voidzero-dev/setup-vp@49c3e4e92c52e7f8392712a9267bbe71c5ab30e5 # v1.19.0
+      env:
+        npm_config_registry: https://registry.npmjs.org/
+        pnpm_config_registry: https://registry.npmjs.org/
       with:
         run-install: false
 

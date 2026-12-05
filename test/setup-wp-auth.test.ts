@@ -67,6 +67,19 @@ const STUB_WP = [
   "fi",
   "write_entitlement() {",
   '  [[ -n "${WP_STUB_NO_WRITE:-}" ]] && return 0',
+  '  if [[ -n "${WP_STUB_HOME_CURRENT:-}" ]]; then',
+  '    home_auth_dir="${WEBPRESSO_HOME:-${HOME}/.webpresso}/auth"',
+  '    mkdir -p "${home_auth_dir}"',
+  '    entitlement_name="${WP_STUB_HOME_FILE:-entitlement.g1.deadbeef.jwt}"',
+  '    if [[ -n "${WP_STUB_SYMLINK:-}" ]]; then',
+  '      printf "%s" "$1" > "${WP_STUB_DIR}/elsewhere.jwt"',
+  '      ln -sf "${WP_STUB_DIR}/elsewhere.jwt" "${home_auth_dir}/${entitlement_name}"',
+  '    elif [[ -z "${WP_STUB_SKIP_TARGET:-}" ]]; then',
+  '      printf "%s" "$1" > "${home_auth_dir}/${entitlement_name}"',
+  "    fi",
+  '    printf "{\\"generation\\":1,\\"entitlementFile\\":\\"%s\\"}\\n" "${WP_STUB_CURRENT_FILE:-${entitlement_name}}" > "${home_auth_dir}/current.json"',
+  "    return 0",
+  "  fi",
   '  mkdir -p "${auth_dir}"',
   '  if [[ -n "${WP_STUB_SYMLINK:-}" ]]; then',
   '    printf "%s" "$1" > "${WP_STUB_DIR}/elsewhere.jwt"',
@@ -115,6 +128,14 @@ type SignInOptions = {
   readonly presetHome?: string | ((runnerTemp: string) => string);
   /** Plant files or links under RUNNER_TEMP before the step runs. */
   readonly prepare?: (runnerTemp: string) => void;
+  /** Write wp 0.0.27-style current.json + generation-scoped entitlement under WEBPRESSO_HOME/HOME/.webpresso/auth. */
+  readonly homeCurrent?: boolean;
+  /** Override entitlementFile written into current.json (e.g. traversal payload). */
+  readonly currentFileOverride?: string;
+  /** Skip creating the target file referenced by current.json. */
+  readonly skipTarget?: boolean;
+  /** Override HOME in the step env. */
+  readonly homeDir?: string;
 };
 
 function runSignIn(options: SignInOptions) {
@@ -170,6 +191,12 @@ function runSignIn(options: SignInOptions) {
   if (options.fail === true) env["WP_STUB_FAIL"] = "1";
   if (options.noWrite === true) env["WP_STUB_NO_WRITE"] = "1";
   if (options.symlinkWrite === true) env["WP_STUB_SYMLINK"] = "1";
+  if (options.homeCurrent === true) env["WP_STUB_HOME_CURRENT"] = "1";
+  if (options.currentFileOverride !== undefined) {
+    env["WP_STUB_CURRENT_FILE"] = options.currentFileOverride;
+  }
+  if (options.skipTarget === true) env["WP_STUB_SKIP_TARGET"] = "1";
+  if (options.homeDir !== undefined) env["HOME"] = options.homeDir;
   if (options.presetHome !== undefined) {
     env["WEBPRESSO_HOME"] =
       typeof options.presetHome === "function"
@@ -237,11 +264,11 @@ describe("setup-wp sign-in step shape", () => {
     expect(script).toInclude('login_floor="0.0.24"');
   });
 
-  it("holds wp's Actions auth directory in exactly one constant and never touches WEBPRESSO_HOME", () => {
+  it("holds wp's Actions auth directory in one constant and reads WEBPRESSO_HOME without exporting it", () => {
     const script = signInScript();
     expect(script.match(/webpresso\/auth/gu)).toHaveLength(1);
     expect(script).toInclude('auth_dir="${RUNNER_TEMP}/webpresso/auth"');
-    expect(script).not.toInclude("WEBPRESSO_HOME");
+    expect(script).toInclude('wp_home="${WEBPRESSO_HOME:-${HOME:+${HOME}/.webpresso}}"');
     expect(script).not.toInclude("webpresso-home");
   });
 });
@@ -513,5 +540,95 @@ describe("setup-wp sign-in behaviour", () => {
       lstatSync(join(run.runnerTemp, "webpresso", "auth", "entitlement.jwt")).isSymbolicLink(),
     ).toBe(true);
     expect(run.githubEnv).toBe("");
+  });
+
+  it("(o) wp 0.0.27 writing current.json and generation-scoped entitlement under HOME/.webpresso/auth masks token and exits 0", () => {
+    const homeDir = makeTempDir("setup-wp-home-");
+    const authDir = join(homeDir, ".webpresso", "auth");
+    mkdirSync(authDir, { recursive: true });
+    writeFileSync(join(authDir, "entitlement.g0.decoy.jwt"), "decoy-token-should-not-mask", "utf8");
+    const run = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      homeCurrent: true,
+      homeDir,
+    });
+    expect(run.result.status, run.output).toBe(0);
+    expect(run.argv).toStrictEqual(["auth ci", "auth status --json"]);
+    expect(
+      readFileSync(join(homeDir, ".webpresso", "auth", "entitlement.g1.deadbeef.jwt"), "utf8"),
+    ).toBe(OIDC_JWT);
+    const used = expectMaskedBeforeUse(run, OIDC_JWT);
+    expect(used.length, "wp's captured output is replayed").toBeGreaterThan(0);
+    expect(run.stdout).not.toInclude("::add-mask::decoy-token-should-not-mask");
+    expect(run.githubEnv).toBe("");
+  });
+
+  it("(p) current.json with path traversal (even when outside file exists) or symlink target under WEBPRESSO_HOME/auth withholds output and exits 19", () => {
+    const traversalHome = makeTempDir("setup-wp-traversal-");
+    const outsideSentinelPath = join(traversalHome, "outside.jwt");
+    writeFileSync(outsideSentinelPath, "outside-secret-sentinel", "utf8");
+    const traversalRun = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      homeCurrent: true,
+      presetHome: traversalHome,
+      currentFileOverride: "../outside.jwt",
+    });
+    expect(traversalRun.result.status, traversalRun.output).toBe(19);
+    expect(traversalRun.stdout).not.toInclude("signed in for CI");
+    expect(traversalRun.stdout).not.toInclude("outside-secret-sentinel");
+    expect(traversalRun.stdout).not.toInclude(OIDC_JWT);
+    expect(readFileSync(outsideSentinelPath, "utf8")).toBe("outside-secret-sentinel");
+
+    const symlinkHome = makeTempDir("setup-wp-symlink-target-");
+    const symlinkRun = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      homeCurrent: true,
+      symlinkWrite: true,
+      presetHome: symlinkHome,
+    });
+    expect(symlinkRun.result.status, symlinkRun.output).toBe(19);
+    expect(symlinkRun.stdout).not.toInclude("signed in for CI");
+    expect(symlinkRun.stdout).not.toInclude(OIDC_JWT);
+  });
+
+  it("(q) pre-existing symlink at WEBPRESSO_HOME/auth/current.json or entitlement.jwt, or invalid pre-existing current.json, exits 21 without invoking wp", () => {
+    const outside = makeTempDir("setup-wp-outside-");
+    const targetFile = join(outside, "secret.json");
+    writeFileSync(targetFile, "untouched");
+
+    for (const filename of ["current.json", "entitlement.jwt"] as const) {
+      const wpHome = makeTempDir("setup-wp-presymlink-");
+      const authDir = join(wpHome, "auth");
+      mkdirSync(authDir, { recursive: true });
+      symlinkSync(targetFile, join(authDir, filename));
+
+      const run = runSignIn({
+        version: "0.0.27",
+        idToken: true,
+        presetHome: wpHome,
+      });
+      expect(run.result.status, `${filename}: ${run.output}`).toBe(21);
+      expect(run.argv).toStrictEqual([]);
+      expect(readFileSync(targetFile, "utf8")).toBe("untouched");
+    }
+
+    const badCurrentHome = makeTempDir("setup-wp-bad-current-");
+    const badAuthDir = join(badCurrentHome, "auth");
+    mkdirSync(badAuthDir, { recursive: true });
+    writeFileSync(join(badCurrentHome, "outside.jwt"), "untouched");
+    writeFileSync(
+      join(badAuthDir, "current.json"),
+      JSON.stringify({ generation: 1, entitlementFile: "../outside.jwt" }),
+    );
+    const badRun = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      presetHome: badCurrentHome,
+    });
+    expect(badRun.result.status, badRun.output).toBe(21);
+    expect(badRun.argv).toStrictEqual([]);
   });
 });

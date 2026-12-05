@@ -1,0 +1,52 @@
+name: Install dependencies with CI cache fallback
+description: >
+  Run a package-manager install command (defaulting to pnpm install
+  --frozen-lockfile) and, if it fails while WP_CI_CACHE_ACTIVE=true, retry once
+  directly against https://registry.npmjs.org/ with
+  pnpm_config_verify_store_integrity=true and WP_CI_CACHE_ACTIVE unset.
+  A failed fallback fails the job terminally.
+inputs:
+  command:
+    description: "Install command to execute"
+    required: false
+    default: "pnpm install --frozen-lockfile"
+  working-directory:
+    description: "Working directory for the install command"
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        INSTALL_COMMAND: ${{ inputs.command }}
+        INSTALL_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        cd "${INSTALL_WORKING_DIRECTORY}"
+        if bash -leo pipefail -c "${INSTALL_COMMAND}"; then
+          exit 0
+        else
+          status=$?
+        fi
+        if [[ "${WP_CI_CACHE_ACTIVE:-}" == "true" ]]; then
+          echo "::warning::Install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with pnpm_config_verify_store_integrity=true."
+          if [[ -n "${GITHUB_ENV:-}" ]]; then
+            {
+              echo "WP_CI_CACHE_ACTIVE="
+              echo "pnpm_config_registry=https://registry.npmjs.org/"
+              echo "npm_config_registry=https://registry.npmjs.org/"
+              echo "pnpm_config_verify_store_integrity=true"
+              echo "npm_config_verify_store_integrity=true"
+            } >> "${GITHUB_ENV}"
+          fi
+          env -u WP_CI_CACHE_ACTIVE \
+            pnpm_config_registry="https://registry.npmjs.org/" \
+            npm_config_registry="https://registry.npmjs.org/" \
+            pnpm_config_verify_store_integrity="true" \
+            npm_config_verify_store_integrity="true" \
+            bash -leo pipefail -c "${INSTALL_COMMAND}"
+          exit $?
+        fi
+        exit "${status}"

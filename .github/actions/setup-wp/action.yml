@@ -502,6 +502,7 @@ runs:
         } >> "${GITHUB_ENV}"
         echo "package root: ${WP_RELEASE_REPO} v${WP_VERSION} (public, tokenless)"
 
+    # Sign-in floor stays at 0.0.24; 0.0.27+ releases satisfy it and sign in via `wp auth ci`.
     - name: Sign wp in for this job
       shell: bash
       env:
@@ -593,12 +594,11 @@ runs:
           exit 17
         fi
 
-        # wp owns where the CI entitlement lives: under GitHub Actions
-        # (GITHUB_ACTIONS=true with RUNNER_TEMP set) its auth directory is
-        # this one, whatever wp's home override says. The runner empties
-        # RUNNER_TEMP after every job, so the entitlement never reaches
-        # $HOME, a cache, an artifact or a persistent runner's disk. This is
-        # the single place the contract is held; wp's home is never changed.
+        # wp >= 0.0.27 stores its generation-scoped CI entitlement under
+        # ${WEBPRESSO_HOME:-${HOME}/.webpresso}/auth via current.json
+        # ("entitlementFile"), while older/legacy builds used RUNNER_TEMP.
+        # setup-wp never exports WEBPRESSO_HOME, and refuses symlinks or
+        # non-regular files in either location before invoking wp.
         if [[ -z "${RUNNER_TEMP:-}" || ! -d "${RUNNER_TEMP}" ]]; then
           echo "::error::setup-wp needs RUNNER_TEMP, where wp keeps the CI entitlement, but it is '${RUNNER_TEMP:-}'"
           exit 21
@@ -606,9 +606,11 @@ runs:
         auth_dir="${RUNNER_TEMP}/webpresso/auth"
         entitlement_file="${auth_dir}/entitlement.jwt"
         temp_real="$(cd -P -- "${RUNNER_TEMP}" && pwd -P)"
+        wp_home="${WEBPRESSO_HOME:-${HOME:+${HOME}/.webpresso}}"
+        home_auth_dir="${wp_home:+${wp_home}/auth}"
 
-        # Refuse anything planted on the entitlement's path before wp writes
-        # it: a symlink there would carry the write out of RUNNER_TEMP.
+        # Refuse anything planted on either entitlement path before wp writes
+        # it: a symlink there would carry the write out of its auth directory.
         for path in "${auth_dir%/auth}" "${auth_dir}"; do
           if [[ -L "${path}" || ( -e "${path}" && ! -d "${path}" ) ]]; then
             echo "::error::'${path}' must be a real directory inside RUNNER_TEMP or absent; refusing to sign in"
@@ -618,6 +620,41 @@ runs:
         if [[ -L "${entitlement_file}" || ( -e "${entitlement_file}" && ! -f "${entitlement_file}" ) ]]; then
           echo "::error::'${entitlement_file}' exists and is not a regular file; refusing to sign in"
           exit 21
+        fi
+
+        validate_entitlement_filename() {
+          local name="$1"
+          [[ ! "${name}" == *..* && ! "${name}" == */* && ! "${name}" == *\\* && "${name}" =~ ^entitlement(\.[A-Za-z0-9._-]+)?\.jwt$ ]]
+        }
+
+        if [[ -n "${wp_home}" ]]; then
+          for path in "${wp_home}" "${home_auth_dir}"; do
+            if [[ -L "${path}" || ( -e "${path}" && ! -d "${path}" ) ]]; then
+              echo "::error::'${path}' must be a real directory or absent; refusing to sign in"
+              exit 21
+            fi
+          done
+          for file in "${home_auth_dir}/current.json" "${home_auth_dir}/entitlement.jwt"; do
+            if [[ -L "${file}" || ( -e "${file}" && ! -f "${file}" ) ]]; then
+              echo "::error::'${file}' exists and is not a regular file; refusing to sign in"
+              exit 21
+            fi
+          done
+          if [[ -f "${home_auth_dir}/current.json" ]]; then
+            pre_current_json="$(< "${home_auth_dir}/current.json")"
+            if [[ "${pre_current_json}" =~ \"entitlementFile\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+              pre_candidate="${BASH_REMATCH[1]}"
+              if ! validate_entitlement_filename "${pre_candidate}"; then
+                echo "::error::'${home_auth_dir}/current.json' references an invalid entitlement filename; refusing to sign in"
+                exit 21
+              fi
+              pre_target="${home_auth_dir}/${pre_candidate}"
+              if [[ -L "${pre_target}" || ( -e "${pre_target}" && ! -f "${pre_target}" ) ]]; then
+                echo "::error::'${pre_target}' exists and is not a regular file; refusing to sign in"
+                exit 21
+              fi
+            fi
+          fi
         fi
 
         # The installed binary by path, never by PATH lookup.
@@ -644,12 +681,47 @@ runs:
           "${wp_bin}" auth ci > "${capture}" 2>&1 || sign_in_status=$?
         fi
 
-        if [[ -f "${entitlement_file}" ]]; then
-          while IFS= read -r mask_line || [[ -n "${mask_line}" ]]; do
-            if [[ -n "${mask_line}" && "${mask_line}" != "${WP_ENTITLEMENT}" ]]; then
-              echo "::add-mask::${mask_line}"
+        found_entitlements=()
+        invalid_home_current=0
+        if [[ ! -L "${entitlement_file}" && -f "${entitlement_file}" && ! -L "${auth_dir}" && -d "${auth_dir}" ]]; then
+          entitlement_dir_real="$(cd -P -- "${auth_dir}" && pwd -P)"
+          if [[ "${entitlement_dir_real}" == "${temp_real}"/?* ]]; then
+            found_entitlements+=("${entitlement_file}")
+          fi
+        fi
+        if [[ -n "${home_auth_dir}" && ! -L "${wp_home}" && -d "${wp_home}" && ! -L "${home_auth_dir}" && -d "${home_auth_dir}" ]]; then
+          wp_home_real="$(cd -P -- "${wp_home}" && pwd -P)"
+          home_auth_real="$(cd -P -- "${home_auth_dir}" && pwd -P)"
+          if [[ "${home_auth_real}" == "${wp_home_real}/auth" ]]; then
+            if [[ ! -L "${home_auth_dir}/current.json" && -f "${home_auth_dir}/current.json" ]]; then
+              current_json="$(< "${home_auth_dir}/current.json")"
+              if [[ "${current_json}" =~ \"entitlementFile\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+                candidate="${BASH_REMATCH[1]}"
+                if validate_entitlement_filename "${candidate}"; then
+                  candidate_path="${home_auth_dir}/${candidate}"
+                  if [[ ! -L "${candidate_path}" && -f "${candidate_path}" ]]; then
+                    found_entitlements+=("${candidate_path}")
+                  fi
+                else
+                  invalid_home_current=1
+                fi
+              fi
+            elif [[ ! -L "${home_auth_dir}/entitlement.jwt" && -f "${home_auth_dir}/entitlement.jwt" ]]; then
+              found_entitlements+=("${home_auth_dir}/entitlement.jwt")
             fi
-          done < "${entitlement_file}"
+          fi
+        fi
+
+        if (( ${#found_entitlements[@]} > 0 )); then
+          for found_entitlement in "${found_entitlements[@]}"; do
+            if [[ -f "${found_entitlement}" ]]; then
+              while IFS= read -r mask_line || [[ -n "${mask_line}" ]]; do
+                if [[ -n "${mask_line}" && "${mask_line}" != "${WP_ENTITLEMENT}" ]]; then
+                  echo "::add-mask::${mask_line}"
+                fi
+              done < "${found_entitlement}"
+            fi
+          done
         fi
 
         if (( sign_in_status != 0 )); then
@@ -662,16 +734,8 @@ runs:
           exit 18
         fi
 
-        # The entitlement must be where the contract puts it: a regular file
-        # whose physical directory is inside RUNNER_TEMP. Anything else means
-        # wp and this action disagree, so its output (which may carry an
-        # entitlement this step could not mask) is withheld.
-        entitlement_dir_real=""
-        if [[ -d "${auth_dir}" ]]; then
-          entitlement_dir_real="$(cd -P -- "${auth_dir}" && pwd -P)"
-        fi
-        if [[ -L "${entitlement_file}" || ! -f "${entitlement_file}" || "${entitlement_dir_real}" != "${temp_real}"/?* ]]; then
-          echo "::error::wp reported a successful sign-in, but '${entitlement_file}' is not a regular file inside RUNNER_TEMP; wp and setup-wp disagree on where the CI entitlement lives. wp's output is withheld."
+        if (( ${#found_entitlements[@]} == 0 || invalid_home_current != 0 )); then
+          echo "::error::wp reported a successful sign-in, but neither '${entitlement_file}' nor '${home_auth_dir:-<unset>}' holds a verified regular entitlement file; wp and setup-wp disagree on where the CI entitlement lives. wp's output is withheld."
           exit 19
         fi
         cat "${capture}"

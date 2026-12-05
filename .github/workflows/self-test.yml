@@ -41,6 +41,34 @@ jobs:
       - name: Contract tests
         run: bun test
 
+      - name: Verify default wp_version across all workflows
+        run: |
+          bun -e '
+            import { readFileSync } from "node:fs";
+            const expected = "0.0.27";
+            const workflows = [
+              ".github/workflows/cloudflare-production.yml",
+              ".github/workflows/cloudflare-preview.yml",
+              ".github/workflows/changesets-release.yml",
+              ".github/workflows/webpresso-security.yml",
+            ];
+            for (const file of workflows) {
+              const doc = Bun.YAML.parse(readFileSync(file, "utf8")) as any;
+              const actual = doc?.on?.workflow_call?.inputs?.wp_version?.default;
+              if (actual !== expected) {
+                throw new Error(`${file} wp_version default is ${actual}, expected ${expected}`);
+              }
+            }
+            const selfTest = Bun.YAML.parse(readFileSync(".github/workflows/self-test.yml", "utf8")) as any;
+            const liveSkipStep = (selfTest?.jobs?.["setup-wp-live-skip"]?.steps ?? []).find(
+              (s: any) => s?.uses === "./.github/actions/setup-wp",
+            );
+            if (String(liveSkipStep?.with?.version) !== expected) {
+              throw new Error(`self-test.yml setup-wp-live-skip version is ${liveSkipStep?.with?.version}, expected ${expected}`);
+            }
+            console.log(`All 5 workflow wp_version defaults match ${expected}`);
+          '
+
       # Static workflow security analysis (artipacked, excessive-permissions,
       # template-injection, ref-version-mismatch, unpinned-uses). Runs the
       # pinned SHA-256 release binary directly without requiring Docker.
@@ -78,7 +106,7 @@ jobs:
           cat > package.json <<'JSON'
           {
             "private": true,
-            "packageManager": "pnpm@10.18.2",
+            "packageManager": "pnpm@10.34.9",
             "devDependencies": {
               "vite-plus": "catalog:missing"
             }
@@ -136,7 +164,7 @@ jobs:
           cat > package.json <<'JSON'
           {
             "private": true,
-            "packageManager": "pnpm@10.18.2",
+            "packageManager": "pnpm@10.34.9",
             "devDependencies": {
               "vite-plus": "PLACEHOLDER"
             }
@@ -216,7 +244,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      WP_VERSION: "0.0.23"
+      WP_VERSION: "0.0.27"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -251,6 +279,7 @@ jobs:
       - uses: ./.github/actions/setup-wp
         with:
           version: ${{ env.WP_VERSION }}
+          auth: none
 
       - name: Verify reseed and archive the exact cache subtree
         shell: bash
@@ -310,7 +339,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      WP_VERSION: "0.0.23"
+      WP_VERSION: "0.0.27"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,6 +365,7 @@ jobs:
       - uses: ./.github/actions/setup-wp
         with:
           version: ${{ env.WP_VERSION }}
+          auth: none
           release-repo: webpresso/does-not-exist
 
       - name: Verify the fresh runner cache hit
@@ -484,12 +514,9 @@ jobs:
           echo "bounded wait failed in ${elapsed}s and reported: ${STATES}"
 
   # The sign-in step's branches are proven against a stub wp in the contract
-  # suite. This job proves the one branch a stub cannot: the in-repo action
-  # installs a REAL published pre-login release with auth auto and no
-  # id-token (this workflow never grants one), and leaves the job signed out
-  # and otherwise unchanged -- the path every caller below the login-only
-  # floor takes. Move the version to the login-only release before the
-  # pre-login releases are deleted.
+  # suite. This job proves the live download/install path for the published
+  # default release (0.0.27) with auth: none and no id-token (this workflow
+  # never grants one), leaving the job signed out and WEBPRESSO_HOME unset.
   setup-wp-live-skip:
     needs: contract-tests
     runs-on: ubuntu-latest
@@ -503,8 +530,8 @@ jobs:
 
       - uses: ./.github/actions/setup-wp
         with:
-          version: 0.0.21
-          auth: auto
+          version: "0.0.27"
+          auth: none
 
       - name: Assert wp is installed and sign-in was skipped
         shell: bash
@@ -516,7 +543,7 @@ jobs:
             exit 1
           fi
           if [[ -n "${WEBPRESSO_HOME:-}" ]]; then
-            echo "::error::sign-in must be skipped below the login-only floor, but WEBPRESSO_HOME is '${WEBPRESSO_HOME}'"
+            echo "::error::sign-in must be skipped with auth: none, but WEBPRESSO_HOME is '${WEBPRESSO_HOME}'"
             exit 1
           fi
           echo "setup-wp installed ${resolved} and skipped sign-in"
@@ -524,16 +551,9 @@ jobs:
   # The four reusable workflows reference setup-wp by its REMOTE
   # `owner/repo/path@sha` form, and nothing else in CI resolves that pin: the
   # job above runs the in-repo action. This job runs the exact pinned
-  # reference on every pull request, for two properties no YAML reading can
-  # establish. Reachability: an unreachable pin fails here with the same
-  # opaque "workflow file issue" a caller would see (see
-  # wait-for-checks-remote-pin). The pinned commit's sign-in floor: 0.0.23 is
-  # a published pre-login release without `wp auth ci`, so with auth auto and
-  # no id-token a pin whose floor is 0.0.24 skips sign-in, while a pin whose
-  # floor is 0.0.23 or lower demands an id-token and fails with exit 17. Like
-  # the job above it takes no id-token, and like wait-for-checks-remote-pin it
-  # needs no checkout. Move the version together with setup-wp-live-skip
-  # before the pre-login releases are deleted.
+  # reference on every pull request to verify reachability from main and
+  # installation of the live default release (0.0.27) with auth: none and no
+  # id-token.
   setup-wp-remote-pin:
     needs: contract-tests
     runs-on: ubuntu-latest
@@ -543,8 +563,8 @@ jobs:
     steps:
       - uses: webpresso/github-actions/.github/actions/setup-wp@12f625493b5aa93299e111ad2284c95633aea270
         with:
-          version: 0.0.23
-          auth: auto
+          version: "0.0.27"
+          auth: none
 
       - name: Assert wp is installed and was not signed in
         shell: bash
@@ -557,7 +577,163 @@ jobs:
           fi
           entitlement="${RUNNER_TEMP}/webpresso/auth/entitlement.jwt"
           if [[ -e "${entitlement}" || -L "${entitlement}" ]]; then
-            echo "::error::the pinned setup-wp must not sign 0.0.23 in, but ${entitlement} exists"
+            echo "::error::setup-wp with auth: none must not sign in, but ${entitlement} exists"
             exit 1
           fi
           echo "the pinned setup-wp installed ${resolved} and skipped sign-in"
+
+  pnpm-store-scoping:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        store_state: [empty, warm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare fixture and store state
+        shell: bash
+        env:
+          STORE_STATE: ${{ matrix.store_state }}
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "name": "store-scoping-fixture",
+            "private": true,
+            "packageManager": "pnpm@10.18.2"
+          }
+          JSON
+          store_dir="${RUNNER_TEMP}/pnpm-store-${STORE_STATE}"
+          rm -rf "${store_dir}"
+          if [[ "${STORE_STATE}" == "warm" ]]; then
+            mkdir -p "${store_dir}"
+            touch "${store_dir}/warm-entry"
+          fi
+          echo "WP_CI_PNPM_STORE_DIR=${store_dir}" >> "${GITHUB_ENV}"
+
+      - id: toolchain
+        uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+          install-bun: false
+
+      - name: Assert store_started_empty and verify_store_integrity scoping
+        shell: bash
+        env:
+          STORE_STATE: ${{ matrix.store_state }}
+          STORE_STARTED_EMPTY: ${{ steps.toolchain.outputs.store_started_empty }}
+        run: |
+          set -euo pipefail
+          if [[ "${STORE_STATE}" == "empty" ]]; then
+            test "${STORE_STARTED_EMPTY}" = "true"
+            test "${pnpm_config_verify_store_integrity:-}" = "false"
+            test "${npm_config_verify_store_integrity:-}" = "false"
+          else
+            test "${STORE_STARTED_EMPTY}" = "false"
+            test -z "${pnpm_config_verify_store_integrity:-}"
+            test -z "${npm_config_verify_store_integrity:-}"
+          fi
+          echo "Verified store_state=${STORE_STATE} -> store_started_empty=${STORE_STARTED_EMPTY}"
+
+  ci-cache-fallback:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start stub CI cache registry that passes ready probe and fails install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "name": "ci-cache-fallback-fixture",
+            "private": true,
+            "packageManager": "pnpm@10.34.9",
+            "dependencies": {
+              "ms": "2.1.3"
+            }
+          }
+          JSON
+          cat > "${RUNNER_TEMP}/stub-registry.mjs" <<'JS'
+          import { appendFileSync, writeFileSync } from "node:fs";
+          import { createServer } from "node:http";
+          const logFile = process.env.STUB_LOG;
+          const portFile = process.env.STUB_PORT;
+          const server = createServer((req, res) => {
+            appendFileSync(logFile, `${req.method} ${req.url}\n`);
+            if (req.url === "/-/ready?route=npm") {
+              res.writeHead(200, { "Content-Type": "text/plain" });
+              res.end("ok");
+              return;
+            }
+            res.writeHead(503, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "ci_cache_unavailable" }));
+          });
+          server.listen(0, "127.0.0.1", () => {
+            const addr = server.address();
+            writeFileSync(portFile, String(addr.port), "utf8");
+          });
+          JS
+          stub_log="${RUNNER_TEMP}/stub-registry.log"
+          stub_port="${RUNNER_TEMP}/stub-registry.port"
+          : > "${stub_log}"
+          STUB_LOG="${stub_log}" STUB_PORT="${stub_port}" nohup node "${RUNNER_TEMP}/stub-registry.mjs" >"${RUNNER_TEMP}/stub-registry.out" 2>&1 &
+          for _ in $(seq 1 30); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}")"
+          test -n "${port}"
+          echo "127.0.0.1 ci-cache.ci-cache.svc" | sudo tee -a /etc/hosts >/dev/null
+          curl --fail --silent --show-error "http://ci-cache.ci-cache.svc:${port}/-/ready?route=npm" >/dev/null
+          {
+            echo "WP_CI_CACHE=http://ci-cache.ci-cache.svc:${port}"
+            echo "WP_CI_PNPM_STORE_DIR=${RUNNER_TEMP}/ci-cache-pnpm-store"
+          } >> "${GITHUB_ENV}"
+
+      - id: toolchain
+        uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+          install-bun: false
+
+      - name: Assert CI cache was activated before install
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${WP_CI_CACHE_ACTIVE:-}" = "true"
+          [[ "${pnpm_config_registry:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
+          [[ "${npm_config_registry:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
+
+      - uses: ./.github/actions/pnpm-install
+        with:
+          command: pnpm install --no-frozen-lockfile
+
+      - name: Assert fallback to registry.npmjs.org succeeded and reset CI cache env
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d node_modules/ms
+          test -z "${WP_CI_CACHE_ACTIVE:-}"
+          test "${pnpm_config_registry:-}" = "https://registry.npmjs.org/"
+          test "${npm_config_registry:-}" = "https://registry.npmjs.org/"
+          test "${pnpm_config_verify_store_integrity:-}" = "true"
+          test "${npm_config_verify_store_integrity:-}" = "true"
+          grep -q "/-/ready?route=npm" "${RUNNER_TEMP}/stub-registry.log"
+          grep -Eq "/npm/(ms|pnpm/)" "${RUNNER_TEMP}/stub-registry.log"
+          echo "Verified CI cache fallback succeeded after stub registry 503"
