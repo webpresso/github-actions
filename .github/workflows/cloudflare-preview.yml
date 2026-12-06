@@ -162,7 +162,7 @@ jobs:
       - name: Wait for required checks
         id: require_checks
         if: ${{ inputs.require_checks != '' }}
-        uses: webpresso/github-actions/.github/actions/wait-for-checks@v1
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           contexts: ${{ inputs.require_checks }}
           timeout-seconds: ${{ inputs.require_checks_timeout_seconds }}
@@ -204,7 +204,7 @@ jobs:
           }
           NODE
 
-      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@v1
+      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           node-version: ${{ inputs.node_version }}
           bun-version: ${{ inputs.bun_version }}
@@ -213,7 +213,7 @@ jobs:
       # (0.0.24 at the pinned setup-wp) the sign-in step does nothing; at or
       # above it, it signs wp in for this job with the job's OIDC token, or
       # with the break-glass entitlement when the caller passed one.
-      - uses: webpresso/github-actions/.github/actions/setup-wp@v1
+      - uses: webpresso/github-actions/.github/actions/setup-wp@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           version: ${{ inputs.wp_version }}
           auth: ${{ inputs.wp_auth }}

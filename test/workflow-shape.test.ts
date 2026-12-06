@@ -14,7 +14,6 @@ import {
   BUN_BIN,
   CANONICAL_PIN_WORKFLOW,
   EXACT_SEMVER_RE,
-  FIRST_PARTY_MAJOR_TAG_RE,
   FULL_SHA_USES_RE,
   NODE_BIN,
   NON_TOOLCHAIN_WORKFLOWS,
@@ -43,7 +42,6 @@ import {
   extractHeredocs,
   extractUses,
   findStepById,
-  isFirstPartyActionUses,
   isSetupWpUses,
   isToolchainUses,
   jsSyntaxCheck,
@@ -477,16 +475,16 @@ describe("pin consistency", () => {
   // cross-site agreement plus value shape.
   it("derives the canonical pins from a single workflow and they are correctly shaped", () => {
     expect(CANONICAL_PIN_WORKFLOW).toBe(WORKFLOW_PRODUCTION);
-    expect(SETUP_TOOLCHAIN_USES).toMatch(FIRST_PARTY_MAJOR_TAG_RE);
-    expect(SETUP_TOOLCHAIN_USES).toBe(
-      "webpresso/github-actions/.github/actions/setup-webpresso-toolchain@v1",
+    expect(SETUP_TOOLCHAIN_USES).toMatch(FULL_SHA_USES_RE);
+    expect(SETUP_TOOLCHAIN_USES).toStartWith(
+      "webpresso/github-actions/.github/actions/setup-webpresso-toolchain@",
     );
-    expect(SETUP_WP_USES).toMatch(FIRST_PARTY_MAJOR_TAG_RE);
-    expect(SETUP_WP_USES).toBe("webpresso/github-actions/.github/actions/setup-wp@v1");
+    expect(SETUP_WP_USES).toMatch(FULL_SHA_USES_RE);
+    expect(SETUP_WP_USES).toStartWith("webpresso/github-actions/.github/actions/setup-wp@");
     expect(setupWpVersionDefault()).toMatch(EXACT_SEMVER_RE);
   });
 
-  it("every setup-webpresso-toolchain reference in the repo uses the canonical @v1 ref", () => {
+  it("every setup-webpresso-toolchain reference in the repo is the same full-SHA pin", () => {
     const references = workflowAndActionPaths().flatMap((path) =>
       allUses(loadYaml(path)).filter((value) => isToolchainUses(value)),
     );
@@ -494,7 +492,7 @@ describe("pin consistency", () => {
     expect([...new Set(references)]).toStrictEqual([SETUP_TOOLCHAIN_USES]);
   });
 
-  it("every setup-wp reference in the repo uses the canonical @v1 ref", () => {
+  it("every setup-wp reference in the repo is the same full-SHA pin", () => {
     const references = workflowAndActionPaths().flatMap((path) =>
       allUses(loadYaml(path)).filter((value) => isSetupWpUses(value)),
     );
@@ -762,16 +760,10 @@ describe("login-only wp caller surface", () => {
 });
 
 describe("repo-wide pin and prose contracts", () => {
-  it("all third-party uses are full SHA pins and first-party uses match major tags", () => {
+  it("all workflow and action uses are full SHA pins", () => {
     for (const path of workflowAndActionPaths()) {
       for (const value of allUses(loadYaml(path))) {
         if (value.startsWith("./")) {
-          continue;
-        }
-        if (isFirstPartyActionUses(value)) {
-          expect(value, `expected @v<major> tag for ${value} in ${path}`).toMatch(
-            FIRST_PARTY_MAJOR_TAG_RE,
-          );
           continue;
         }
         expect(value, `expected full SHA pin for ${value} in ${path}`).toMatch(FULL_SHA_USES_RE);

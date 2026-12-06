@@ -11,7 +11,7 @@ Current workflows:
 - `.github/actions/setup-webpresso-toolchain/action.yml`
 - `.github/actions/wait-for-checks/action.yml`
 
-Consumers should reference first-party `webpresso/github-actions/*` workflows and actions at `@v1` (protected major release channel, or by full commit SHA for strict immutable pinning). All third-party actions must still be pinned by full commit SHA.
+Consumers whose repository policy allows tag refs (`sha_pinning_required: false`, including `webpresso/app`, `webpresso/monorepo`, and `webpresso/framework`) can reference first-party `webpresso/github-actions/*` workflows and actions at `@v1` (protected major release channel). Internal composite-action references inside `webpresso/github-actions` itself (where `sha_pinning_required: true` is enforced) and all third-party actions must still be pinned by full commit SHA.
 
 ## Contributing: the contract tests
 
