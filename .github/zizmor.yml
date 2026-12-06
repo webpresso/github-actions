@@ -1,0 +1,6 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "webpresso/github-actions/*": ref-pin
+        "*": hash-pin

@@ -44,7 +44,7 @@ every push to `main`, so a broken contract cannot merge green.
 
 Shared toolchain action (`setup-webpresso-toolchain`):
 
-- installs the caller's pnpm (from `package.json#packageManager`, read by `pnpm/action-setup`) and configures Node.js, Vite+, and (optionally) Bun
+- installs the caller's pnpm (from `package.json#packageManager`, read by `pnpm/action-setup`) and configures Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), Vite+, and (optionally) Bun (`bun-version` defaults `"1.4.4"`)
 - installs Vite+ with the immutable official setup action, which resolves the caller's pinned version from `package.json`, workspace catalogs, and the lockfile
 - configures Vite+ with `run-install: false`; dependency installation remains owned by each reusable workflow so setup never performs a duplicate install
 
@@ -91,7 +91,8 @@ Login-only wp in the reusable workflows (`wp_version` and `wp_entitlement`):
 ## Gating on test outcomes (`wait-for-checks`)
 
 `wait-for-checks` blocks until the named check runs on a commit have **completed
-successfully**, or fails. It is checkout-free and uses only `node`, so it can be
+successfully**, or fails. It is checkout-free and uses `bun` (falling back to
+`node` when `bun` is not on `PATH`), so it can be
 the first step of a job — before `actions/checkout`, before any toolchain setup,
 and strictly before any credential exchange. A deploy that must not ship an
 unproven commit therefore fails before it costs setup time or touches a secret

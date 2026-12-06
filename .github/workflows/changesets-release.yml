@@ -45,6 +45,16 @@ on:
         required: false
         default: ubuntu-latest
         type: string
+      node_version:
+        description: "Node.js version passed to setup-webpresso-toolchain"
+        required: false
+        default: "26.13.0"
+        type: string
+      bun_version:
+        description: "Bun version passed to setup-webpresso-toolchain"
+        required: false
+        default: "1.4.4"
+        type: string
       # Optional WITH A DEFAULT, deliberately: defaults to the published 0.0.27
       # login-only release (which signs in with the job's GitHub OIDC token
       # via setup-wp `auth: auto`). Callers may still pin another exact semver
@@ -202,7 +212,12 @@ jobs:
           MERGE_QUEUE_URL: ${{ inputs.merge_queue_url }}
         run: |
           set -euo pipefail
-          node <<'NODE'
+          JS_CMD="$(command -v bun || command -v node || true)"
+          if [ -z "${JS_CMD}" ]; then
+            echo "::error::oidc_session requires bun or node on PATH"
+            exit 1
+          fi
+          "${JS_CMD}" - <<'NODE'
           const { appendFileSync } = require("node:fs");
 
           // BEGIN_OIDC_CORE
@@ -538,6 +553,8 @@ jobs:
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@529ad0c38a4d508f1929a2b170b79b77b9d6f28a
         with:
+          node-version: ${{ inputs.node_version }}
+          bun-version: ${{ inputs.bun_version }}
           package-manager-cache: "false"
 
       # `auth` stays setup-wp's default, auto: below the login-only floor
@@ -599,7 +616,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          node <<'NODE'
+          bun - <<'NODE'
           const { appendFileSync } = require("node:fs");
 
           function writeHold(hold) {
@@ -716,9 +733,9 @@ jobs:
             exit 0
           fi
 
-          package_name=$(node -e "const data=require(process.argv[1]); process.stdout.write(String(data.packageName ?? ''))" "$result_file")
-          release_version=$(node -e "const data=require(process.argv[1]); process.stdout.write(String(data.version ?? ''))" "$result_file")
-          publish_state=$(node -e "const data=require(process.argv[1]); process.stdout.write(String(data.publishState ?? 'missing'))" "$result_file")
+          package_name=$(bun -e "const fs=require('node:fs'); const data=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); process.stdout.write(String(data.packageName ?? ''))" "$result_file")
+          release_version=$(bun -e "const fs=require('node:fs'); const data=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); process.stdout.write(String(data.version ?? ''))" "$result_file")
+          publish_state=$(bun -e "const fs=require('node:fs'); const data=JSON.parse(fs.readFileSync(process.argv[1],'utf8')); process.stdout.write(String(data.publishState ?? 'missing'))" "$result_file")
           should_deploy=false
           case "$publish_state" in
             published|already-published|prepared|already-prepared)
@@ -744,7 +761,7 @@ jobs:
           HOLD_RELEASE_TOKEN: ${{ steps.oidc_session.outputs.hold_release_token }}
         run: |
           set -euo pipefail
-          node <<'NODE'
+          bun - <<'NODE'
           async function main() {
             const explicitRaw = (process.env.MERGE_QUEUE_URL ?? "").trim();
             const rawUrl = explicitRaw !== "" ? explicitRaw : "https://merge-queue.webpresso.ai";

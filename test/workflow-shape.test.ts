@@ -11,12 +11,14 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
   ACTION_TOOLCHAIN,
+  BUN_BIN,
   CANONICAL_PIN_WORKFLOW,
   EXACT_SEMVER_RE,
   FULL_SHA_USES_RE,
   NODE_BIN,
   NON_TOOLCHAIN_WORKFLOWS,
   README_PATH,
+  REPO_ROOT,
   SETUP_TOOLCHAIN_USES,
   SETUP_WP_ENTITLEMENT_EXPRESSION,
   SETUP_WP_USES,
@@ -30,6 +32,7 @@ import {
   WORKFLOW_RELEASE,
   WORKFLOW_SECURITY,
   WORKFLOW_SELF_TEST,
+  WORKFLOW_UPDATE_MAJOR_TAG,
   allSteps,
   allStepsAnywhere,
   allUses,
@@ -41,6 +44,7 @@ import {
   findStepById,
   isSetupWpUses,
   isToolchainUses,
+  jsSyntaxCheck,
   loadYaml,
   makeTempDir,
   nodeSyntaxCheck,
@@ -257,11 +261,18 @@ describe("embedded workflow scripts", () => {
       const programs = extractHeredocs(readRepoFile(path));
       expect(programs.length, path).toBeGreaterThan(0);
       for (const program of programs) {
-        const result = nodeSyntaxCheck(program.body);
+        const result = jsSyntaxCheck(program.body);
         expect(
           result.status,
           `${path} contains invalid embedded JavaScript:\n${result.stderr}`,
         ).toBe(0);
+        if (program.opener.includes("${JS_CMD}")) {
+          const nodeRes = nodeSyntaxCheck(program.body);
+          expect(
+            nodeRes.status,
+            `${path} pre-toolchain fallback fails node --check:\n${nodeRes.stderr}`,
+          ).toBe(0);
+        }
       }
     }
   });
@@ -307,7 +318,7 @@ describe("embedded workflow scripts", () => {
       ].join("\n"),
     );
 
-    const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, helperPath], {
+    const stdout = execFileSync(BUN_BIN, ["--preload", preloadPath, helperPath], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -337,8 +348,9 @@ describe("shared toolchain wiring", () => {
     const inputs = asRecord(dig(action, "inputs"), "toolchain inputs");
     const steps = stepsOf(dig(action, "runs"));
     const usesValues = extractUses(steps);
-    expect(digString(inputs["node-version"], "default")).toBe("24.20.0");
-    expect(digString(inputs["bun-version"], "default")).toBe("1.4.2");
+    expect(digString(inputs["install-node"], "default")).toBe("true");
+    expect(digString(inputs["node-version"], "default")).toBe("26.13.0");
+    expect(digString(inputs["bun-version"], "default")).toBe("1.4.4");
     expect(usesValues).toContain("pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413");
     expect(usesValues).toContain("actions/setup-node@820762786026740c76f36085b0efc47a31fe5020");
     expect(usesValues).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
@@ -346,7 +358,7 @@ describe("shared toolchain wiring", () => {
     const cacheEnabledSetup = steps.find(
       (step) =>
         digString(step, "if") ===
-        "${{ inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}",
+        "${{ inputs.install-node == 'true' && inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}",
     );
     expect(cacheEnabledSetup === undefined ? undefined : usesOfStep(cacheEnabledSetup)).toBe(
       "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
@@ -356,7 +368,7 @@ describe("shared toolchain wiring", () => {
     const cacheDisabledSetup = steps.find(
       (step) =>
         digString(step, "if") ===
-        "${{ inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true' }}",
+        "${{ inputs.install-node == 'true' && (inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true') }}",
     );
     expect(cacheDisabledSetup === undefined ? undefined : usesOfStep(cacheDisabledSetup)).toBe(
       "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
@@ -1189,8 +1201,12 @@ describe("changesets-release App token and merge-queue hold", () => {
     const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
     expect(programs.length).toBe(3);
     for (const prog of programs) {
-      const syntax = nodeSyntaxCheck(prog.body);
+      const syntax = jsSyntaxCheck(prog.body);
       expect(syntax.status, syntax.stderr).toBe(0);
+      if (prog.opener.includes("${JS_CMD}")) {
+        const nodeRes = nodeSyntaxCheck(prog.body);
+        expect(nodeRes.status, nodeRes.stderr).toBe(0);
+      }
     }
     const oidcScript = programs[0]?.body ?? "";
     const holdScript = programs[1]?.body ?? "";
@@ -1236,7 +1252,7 @@ describe("changesets-release App token and merge-queue hold", () => {
     writeFileSync(outputPath, "");
 
     try {
-      const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+      const stdout = execFileSync(BUN_BIN, ["--preload", preloadPath, scriptPath], {
         encoding: "utf8",
         env: {
           ...process.env,
@@ -1481,7 +1497,7 @@ describe("changesets-release App token and merge-queue hold", () => {
       writeFileSync(preloadPath, preloadSource);
       writeFileSync(outputPath, "");
 
-      const stdout = execFileSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+      const stdout = execFileSync(BUN_BIN, ["--preload", preloadPath, scriptPath], {
         encoding: "utf8",
         env: {
           ...process.env,
@@ -1757,5 +1773,72 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
         expect(run).not.toMatch(/\$\{\{\s*steps\.[^}]+\}\}/u);
       }
     }
+  });
+
+  it("exposes node_version and bun_version defaults matching baked runner images across reusable workflows", () => {
+    for (const path of SETUP_WP_WORKFLOWS) {
+      const workflow = loadYaml(path);
+      const inputs = workflowCallInputs(workflow);
+      expect(dig(inputs, "node_version", "type"), path).toBe("string");
+      expect(dig(inputs, "node_version", "required"), path).toBe(false);
+      expect(dig(inputs, "node_version", "default"), path).toBe("26.13.0");
+      expect(dig(inputs, "bun_version", "type"), path).toBe("string");
+      expect(dig(inputs, "bun_version", "required"), path).toBe(false);
+      expect(dig(inputs, "bun_version", "default"), path).toBe("1.4.4");
+
+      const toolchainStep = allSteps(workflow).find((step) =>
+        isToolchainUses(usesOfStep(step) ?? ""),
+      );
+      expect(toolchainStep, path).toBeDefined();
+      expect(dig(toolchainStep, "with", "node-version"), path).toBe("${{ inputs.node_version }}");
+      expect(dig(toolchainStep, "with", "bun-version"), path).toBe("${{ inputs.bun_version }}");
+    }
+  });
+
+  it("configures zizmor to allow first-party major tags while hash-pinning external actions", () => {
+    const zizmorConfig = loadYaml(join(REPO_ROOT, ".github", "zizmor.yml"));
+    const policies = asRecord(
+      dig(zizmorConfig, "rules", "unpinned-uses", "config", "policies"),
+      "zizmor policies",
+    );
+    expect(policies).toStrictEqual({
+      "webpresso/github-actions/*": "ref-pin",
+      "*": "hash-pin",
+    });
+  });
+
+  it("maintains the v1 floating major tag safely via update-major-tag.yml and self-test.yml", () => {
+    const updateWorkflow = loadYaml(WORKFLOW_UPDATE_MAJOR_TAG);
+    const on = onSection(updateWorkflow);
+    expect(on["workflow_run"]).toBeUndefined();
+    expect(dig(on, "push", "tags")).toStrictEqual(["v1.*.*"]);
+    expect(on["workflow_dispatch"]).toBeDefined();
+    expect(dig(updateWorkflow, "permissions")).toStrictEqual({ contents: "read" });
+
+    const job = dig(updateWorkflow, "jobs", "update-v1-tag");
+    expect(dig(job, "permissions")).toStrictEqual({ contents: "write" });
+    const updateRun = stepsOf(job)
+      .map((s) => s["run"])
+      .filter((r): r is string => typeof r === "string")
+      .join("\n");
+    expect(updateRun).toInclude("git merge-base --is-ancestor");
+    expect(updateRun).toInclude("refs/tags/v1");
+
+    const selfTest = loadYaml(WORKFLOW_SELF_TEST);
+    const selfTestJobs = asRecord(dig(selfTest, "jobs"), "self-test jobs");
+    const gateJobs = Object.keys(selfTestJobs).filter((name) => name !== "update-v1-tag");
+    const postGreen = selfTestJobs["update-v1-tag"];
+    expect(postGreen, "self-test.yml update-v1-tag job").toBeDefined();
+    expect(dig(postGreen, "needs")).toStrictEqual(gateJobs);
+    expect(dig(postGreen, "if")).toBe(
+      "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+    );
+    expect(dig(postGreen, "permissions")).toStrictEqual({ contents: "write" });
+    const postGreenRun = stepsOf(postGreen)
+      .map((s) => s["run"])
+      .filter((r): r is string => typeof r === "string")
+      .join("\n");
+    expect(postGreenRun).toInclude("git merge-base --is-ancestor");
+    expect(postGreenRun).toInclude("refs/tags/v1");
   });
 });

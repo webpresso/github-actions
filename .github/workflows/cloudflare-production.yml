@@ -85,6 +85,16 @@ on:
         required: false
         default: ubuntu-latest
         type: string
+      node_version:
+        description: "Node.js version passed to setup-webpresso-toolchain"
+        required: false
+        default: "26.13.0"
+        type: string
+      bun_version:
+        description: "Bun version passed to setup-webpresso-toolchain"
+        required: false
+        default: "1.4.4"
+        type: string
       # Optional WITH A DEFAULT, deliberately: defaults to the published 0.0.27
       # login-only release (which signs in with the job's GitHub OIDC token
       # via setup-wp `auth: auto`). Callers may still pin another exact semver
@@ -188,6 +198,9 @@ jobs:
           persist-credentials: false
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@529ad0c38a4d508f1929a2b170b79b77b9d6f28a
+        with:
+          node-version: ${{ inputs.node_version }}
+          bun-version: ${{ inputs.bun_version }}
 
       # `auth` stays setup-wp's default, auto: below the login-only floor
       # (0.0.24 at the pinned setup-wp) the sign-in step does nothing; at or
@@ -207,7 +220,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node <<'NODE' >> "$GITHUB_OUTPUT"
+          bun - <<'NODE' >> "$GITHUB_OUTPUT"
           const fs = require("node:fs");
           const path = ".webpresso/secrets.config.json";
           if (!fs.existsSync(path)) {
@@ -345,7 +358,7 @@ jobs:
             process.exitCode = 1;
           });
           NODE
-          node --check "${DOPPLER_OIDC_HELPER}"
+          bun -e 'const fs = require("node:fs"); new Bun.Transpiler({ loader: "js" }).transformSync(fs.readFileSync(process.argv[1], "utf8"));' "${DOPPLER_OIDC_HELPER}"
           chmod 700 "${DOPPLER_OIDC_HELPER}"
           printf 'path=%s\n' "${DOPPLER_OIDC_HELPER}" >> "$GITHUB_OUTPUT"
 
@@ -358,7 +371,7 @@ jobs:
           DOPPLER_OIDC_HELPER_PATH: ${{ steps.doppler_oidc_helper.outputs.path }}
         run: |
           set -euo pipefail
-          node "${DOPPLER_OIDC_HELPER_PATH}"
+          bun "${DOPPLER_OIDC_HELPER_PATH}"
 
       - name: Run caller deploy block through the secret sink
         id: deploy
@@ -396,7 +409,7 @@ jobs:
           DOPPLER_OIDC_HELPER_PATH: ${{ steps.doppler_oidc_helper.outputs.path }}
         run: |
           set -euo pipefail
-          node "${DOPPLER_OIDC_HELPER_PATH}"
+          bun "${DOPPLER_OIDC_HELPER_PATH}"
 
       - name: Roll back the deployed release after smoke failure
         id: rollback
