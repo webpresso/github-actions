@@ -16,12 +16,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ACTION_WAIT_FOR_CHECKS,
+  BUN_BIN,
   NODE_BIN,
   WORKFLOW_SELF_TEST,
   allUses,
   asRecord,
   dig,
   extractHeredocs,
+  jsSyntaxCheck,
   loadYaml,
   makeTempDir,
   nodeSyntaxCheck,
@@ -151,7 +153,7 @@ function runHelper(options: HelperOptions): HelperResult {
   writeFileSync(pollLogPath, "");
 
   const startedAt = Date.now();
-  const result = spawnSync(NODE_BIN, ["--require", preloadPath, scriptPath], {
+  const result = spawnSync(BUN_BIN, ["--preload", preloadPath, scriptPath], {
     encoding: "utf8",
     env: {
       PATH: process.env["PATH"] ?? "",
@@ -588,9 +590,11 @@ describe("wait-for-checks action shape", () => {
     expect(code).not.toMatch(/\bjq\b/u);
   });
 
-  it("embeds a program that parses under node", () => {
-    const result = nodeSyntaxCheck(helperSource);
-    expect(result.status, result.stderr).toBe(0);
+  it("embeds a program that parses under bun and node", () => {
+    const bunRes = jsSyntaxCheck(helperSource);
+    expect(bunRes.status, bunRes.stderr).toBe(0);
+    const nodeRes = nodeSyntaxCheck(helperSource);
+    expect(nodeRes.status, nodeRes.stderr).toBe(0);
   });
 });
 

@@ -8,9 +8,8 @@
  * Ruby + node:test pair did.
  *
  * YAML is parsed with `Bun.YAML.parse` (built in — the suites need zero npm
- * dependencies and no `package.json`). Embedded workflow scripts are executed
- * with `node`, never with `bun`, because `node` is what the GitHub Actions
- * runner actually invokes.
+ * dependencies and no `package.json`). Embedded workflow scripts prefer `bun`
+ * and pre-toolchain/action fallbacks maintain `node` CJS compatibility.
  */
 
 import { Glob } from "bun";
@@ -19,7 +18,9 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** The runtime that GitHub Actions uses for embedded workflow scripts. */
+/** Primary runtime for embedded workflow scripts. */
+export const BUN_BIN = "bun";
+/** Fallback runtime for pre-toolchain scripts on stock GitHub-hosted runners. */
 export const NODE_BIN = "node";
 
 export const REPO_ROOT = join(import.meta.dir, "..");
@@ -31,6 +32,7 @@ export const WORKFLOW_PRODUCTION = join(WORKFLOWS_DIR, "cloudflare-production.ym
 export const WORKFLOW_RELEASE = join(WORKFLOWS_DIR, "changesets-release.yml");
 export const WORKFLOW_SECURITY = join(WORKFLOWS_DIR, "webpresso-security.yml");
 export const WORKFLOW_SELF_TEST = join(WORKFLOWS_DIR, "self-test.yml");
+export const WORKFLOW_UPDATE_MAJOR_TAG = join(WORKFLOWS_DIR, "update-major-tag.yml");
 export const ACTION_TOOLCHAIN = join(ACTIONS_DIR, "setup-webpresso-toolchain", "action.yml");
 export const ACTION_PNPM_INSTALL = join(ACTIONS_DIR, "pnpm-install", "action.yml");
 export const ACTION_SETUP_WP = join(ACTIONS_DIR, "setup-wp", "action.yml");
@@ -73,7 +75,10 @@ export const REMOTE_WAIT_FOR_CHECKS_PREFIX =
  * shared toolchain for a Bun test run would be pure scope creep too. Its own
  * contract is `self-test.yml gates the contract suite`.
  */
-export const NON_TOOLCHAIN_WORKFLOWS: readonly string[] = [WORKFLOW_SELF_TEST];
+export const NON_TOOLCHAIN_WORKFLOWS: readonly string[] = [
+  WORKFLOW_SELF_TEST,
+  WORKFLOW_UPDATE_MAJOR_TAG,
+];
 
 /* -------------------------------------------------------------------------- */
 /* YAML access                                                                 */
@@ -328,7 +333,7 @@ export function isSetupWpUses(value: string): boolean {
  * (`/node <<'NODE'\n.../`) missed entirely. Group 1 is the opener line, group 2
  * the script body.
  */
-const HEREDOC_PATTERN = String.raw`((?:node[^\n]*|cat >[^\n]*) <<'NODE'[^\n]*)\n([\s\S]*?)^\s*NODE$`;
+const HEREDOC_PATTERN = String.raw`((?:(?:bun|node|"\$\{JS_CMD\}")[^\n]*|cat >[^\n]*) <<'NODE'[^\n]*)\n([\s\S]*?)^\s*NODE$`;
 
 export type EmbeddedHeredoc = {
   /** The opener line, e.g. `node <<'NODE'` or `cat > "${HELPER}" <<'NODE'`. */
@@ -348,6 +353,16 @@ export function extractHeredocs(text: string): readonly EmbeddedHeredoc[] {
 
 export function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/** Fast in-process syntax check via `Bun.Transpiler` on an extracted script body. */
+export function jsSyntaxCheck(source: string): { status: number; stderr: string } {
+  try {
+    new Bun.Transpiler({ loader: "js" }).transformSync(source);
+    return { status: 0, stderr: "" };
+  } catch (err: unknown) {
+    return { status: 1, stderr: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** `node --check` on an extracted script body. Returns the spawn result. */

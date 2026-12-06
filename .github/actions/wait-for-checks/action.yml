@@ -481,4 +481,9 @@ runs:
         });
         NODE
 
-        node "${WAIT_HELPER}"
+        JS_CMD="$(command -v bun || command -v node || true)"
+        if [ -z "${JS_CMD}" ]; then
+          echo "::error::wait-for-checks requires bun or node on PATH"
+          exit 1
+        fi
+        "${JS_CMD}" "${WAIT_HELPER}"
