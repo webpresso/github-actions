@@ -447,7 +447,7 @@ jobs:
       contents: read
       checks: read
     steps:
-      - uses: webpresso/github-actions/.github/actions/wait-for-checks@8feb6b86fc96738757ba436c576a5e933d501293
+      - uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           contexts: contract-tests
           timeout-seconds: 120
@@ -561,7 +561,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: webpresso/github-actions/.github/actions/setup-wp@be84924e2905958fe0421c5c5ddb07c4ab1982a1
+      - uses: webpresso/github-actions/.github/actions/setup-wp@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           version: "0.0.27"
           auth: none
