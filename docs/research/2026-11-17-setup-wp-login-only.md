@@ -135,6 +135,9 @@ archives) is unchanged. Every statement above that names `0.0.23` as the
 login-only release reads `0.0.24` from this date; the version table and the
 deletion plan are otherwise unchanged.
 
-The reusable workflows pin setup-wp at `cd003ce0` (PR #62), whose floor is
-still `0.0.23`. Until a follow-up commit repins them to a setup-wp with the
-`0.0.24` floor, a caller must not set `wp_version` to `0.0.23`.
+Follow-up commits repinned the four reusable workflows past `cd003ce0` to
+`setup-wp@529ad0c38a4d508f1929a2b170b79b77b9d6f28a` (PR #80) and currently
+`setup-wp@be84924e2905958fe0421c5c5ddb07c4ab1982a1` (PR #82), with
+`login_floor="0.0.24"` in `.github/actions/setup-wp/action.yml` and default
+`wp_version` `"0.0.27"`. At those pins `auth: auto` treats `0.0.23` as pre-login
+and leaves it signed out.
