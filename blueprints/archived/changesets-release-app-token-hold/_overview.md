@@ -1,9 +1,9 @@
 ---
 type: blueprint
-status: planned
+status: archived
 complexity: M
 created: '2026-12-02'
-last_updated: '2026-12-02'
+last_updated: '2026-12-06'
 
 depends_on: []
 cross_repo_depends_on: []
