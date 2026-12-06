@@ -11,7 +11,7 @@ Current workflows:
 - `.github/actions/setup-webpresso-toolchain/action.yml`
 - `.github/actions/wait-for-checks/action.yml`
 
-Consumers should pin reusable workflow references by full commit SHA.
+Consumers should reference first-party `webpresso/github-actions/*` workflows and actions at `@v1` (protected major release channel, or by full commit SHA for strict immutable pinning). All third-party actions must still be pinned by full commit SHA.
 
 ## Contributing: the contract tests
 
@@ -99,7 +99,7 @@ unproven commit therefore fails before it costs setup time or touches a secret
 manager.
 
 ```yaml
-- uses: webpresso/github-actions/.github/actions/wait-for-checks@<full-commit-sha>
+- uses: webpresso/github-actions/.github/actions/wait-for-checks@v1
   with:
     contexts: wp-check # comma and/or newline separated check-run NAMES
     timeout-seconds: 900 # hard upper bound (default)

@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-  FULL_SHA_USES_RE,
+  FIRST_PARTY_MAJOR_TAG_RE,
   JOB_TIMEOUT_WORKFLOWS,
   REMOTE_WAIT_FOR_CHECKS_PREFIX,
   REQUIRE_CHECKS_WORKFLOWS,
@@ -146,8 +146,8 @@ describe("require_checks gate reference", () => {
       // happened yet at step 0 -- the reference would simply not exist.
       expect(uses, path).not.toStartWith("./");
       expect(uses, path).toStartWith(REMOTE_WAIT_FOR_CHECKS_PREFIX);
-      // A branch or tag is mutable; a 40-hex SHA is not.
-      expect(uses, path).toMatch(FULL_SHA_USES_RE);
+      // First-party action uses the protected @v1 major tag channel.
+      expect(uses, path).toMatch(FIRST_PARTY_MAJOR_TAG_RE);
     }
   });
 

@@ -233,7 +233,12 @@ export function workflowAndActionPaths(): readonly string[] {
 /* -------------------------------------------------------------------------- */
 
 export const FULL_SHA_USES_RE = /@[0-9a-f]{40}$/u;
+export const FIRST_PARTY_MAJOR_TAG_RE = /^webpresso\/github-actions\/[^@]+@v[1-9]\d*$/u;
 export const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+$/u;
+
+export function isFirstPartyActionUses(value: string): boolean {
+  return value.startsWith("webpresso/github-actions/");
+}
 
 const TOOLCHAIN_USES_RE = /\/setup-webpresso-toolchain@/u;
 const SETUP_WP_USES_RE = /\/setup-wp@/u;
@@ -264,14 +269,14 @@ function soleMatch(values: readonly string[], pattern: RegExp, label: string): s
 const canonicalWorkflow = loadYaml(CANONICAL_PIN_WORKFLOW);
 const canonicalUses = allUses(canonicalWorkflow);
 
-/** `webpresso/github-actions/.github/actions/setup-webpresso-toolchain@<sha>` */
+/** `webpresso/github-actions/.github/actions/setup-webpresso-toolchain@v1` */
 export const SETUP_TOOLCHAIN_USES: string = soleMatch(
   canonicalUses,
   TOOLCHAIN_USES_RE,
   "toolchain pin",
 );
 
-/** `webpresso/github-actions/.github/actions/setup-wp@<sha>` */
+/** `webpresso/github-actions/.github/actions/setup-wp@v1` */
 export const SETUP_WP_USES: string = soleMatch(canonicalUses, SETUP_WP_USES_RE, "setup-wp pin");
 
 /**

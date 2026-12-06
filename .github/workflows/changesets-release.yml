@@ -165,7 +165,7 @@ jobs:
       - name: Wait for required checks
         id: require_checks
         if: ${{ inputs.require_checks != '' }}
-        uses: webpresso/github-actions/.github/actions/wait-for-checks@8feb6b86fc96738757ba436c576a5e933d501293
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@v1
         with:
           contexts: ${{ inputs.require_checks }}
           timeout-seconds: ${{ inputs.require_checks_timeout_seconds }}
@@ -551,7 +551,7 @@ jobs:
           persist-credentials: false
           token: ${{ steps.app_token.outputs.token || steps.oidc_session.outputs.app_token || secrets.GITHUB_TOKEN }}
 
-      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@529ad0c38a4d508f1929a2b170b79b77b9d6f28a
+      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@v1
         with:
           node-version: ${{ inputs.node_version }}
           bun-version: ${{ inputs.bun_version }}
@@ -561,7 +561,7 @@ jobs:
       # (0.0.24 at the pinned setup-wp) the sign-in step does nothing; at or
       # above it, it signs wp in for this job with the job's OIDC token, or
       # with the break-glass entitlement when the caller passed one.
-      - uses: webpresso/github-actions/.github/actions/setup-wp@be84924e2905958fe0421c5c5ddb07c4ab1982a1
+      - uses: webpresso/github-actions/.github/actions/setup-wp@v1
         with:
           version: ${{ inputs.wp_version }}
           auth: ${{ inputs.wp_auth }}
