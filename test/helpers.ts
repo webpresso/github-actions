@@ -34,6 +34,7 @@ export const WORKFLOW_SECURITY = join(WORKFLOWS_DIR, "webpresso-security.yml");
 export const WORKFLOW_SELF_TEST = join(WORKFLOWS_DIR, "self-test.yml");
 export const WORKFLOW_UPDATE_MAJOR_TAG = join(WORKFLOWS_DIR, "update-major-tag.yml");
 export const ACTION_TOOLCHAIN = join(ACTIONS_DIR, "setup-webpresso-toolchain", "action.yml");
+export const ACTION_BUN_INSTALL = join(ACTIONS_DIR, "bun-install", "action.yml");
 export const ACTION_PNPM_INSTALL = join(ACTIONS_DIR, "pnpm-install", "action.yml");
 export const ACTION_SETUP_WP = join(ACTIONS_DIR, "setup-wp", "action.yml");
 export const ACTION_WAIT_FOR_CHECKS = join(ACTIONS_DIR, "wait-for-checks", "action.yml");
