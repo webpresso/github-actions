@@ -288,21 +288,15 @@ jobs:
             status=$?
           fi
           if [[ "${WP_CI_CACHE_ACTIVE:-}" == "true" ]]; then
-            echo "::warning::Caller install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with pnpm_config_verify_store_integrity=true."
+            echo "::warning::Caller install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with BUN_CONFIG_REGISTRY=https://registry.npmjs.org/."
             if [[ -n "${GITHUB_ENV:-}" ]]; then
               {
                 echo "WP_CI_CACHE_ACTIVE="
-                echo "pnpm_config_registry=https://registry.npmjs.org/"
-                echo "npm_config_registry=https://registry.npmjs.org/"
-                echo "pnpm_config_verify_store_integrity=true"
-                echo "npm_config_verify_store_integrity=true"
+                echo "BUN_CONFIG_REGISTRY=https://registry.npmjs.org/"
               } >> "${GITHUB_ENV}"
             fi
             env -u WP_CI_CACHE_ACTIVE \
-              pnpm_config_registry="https://registry.npmjs.org/" \
-              npm_config_registry="https://registry.npmjs.org/" \
-              pnpm_config_verify_store_integrity="true" \
-              npm_config_verify_store_integrity="true" \
+              BUN_CONFIG_REGISTRY="https://registry.npmjs.org/" \
               bash -leo pipefail -c "$INSTALL_COMMAND"
             exit $?
           fi

@@ -72,6 +72,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Resolve baked security scanners
+        shell: bash
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          TRUFFLEHOG_VERSION: "3.100.1"
+        run: |
+          set -uo pipefail
+          resolve_baked() {
+            local tool="$1" requested="$2"
+            local candidates=()
+            if command -v "${tool}" >/dev/null 2>&1; then
+              candidates+=("$(dirname "$(command -v "${tool}")")")
+            fi
+            candidates+=("${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}/${tool}/${requested}/bin")
+            for bin_dir in "${candidates[@]}"; do
+              if [ ! -x "${bin_dir}/${tool}" ]; then
+                continue
+              fi
+              local version
+              version="$("${bin_dir}/${tool}" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+              if [ "${version}" = "${requested}" ]; then
+                if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+                  printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+                fi
+                echo "Resolved baked ${tool} ${requested} from ${bin_dir}."
+                return 0
+              fi
+            done
+            echo "No baked ${tool} ${requested} on this runner; the pinned scanner action below is the fallback."
+          }
+          resolve_baked gitleaks "${GITLEAKS_VERSION}"
+          resolve_baked trufflehog "${TRUFFLEHOG_VERSION}"
+
       - name: Gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
@@ -145,21 +178,15 @@ jobs:
             status=$?
           fi
           if [[ "${WP_CI_CACHE_ACTIVE:-}" == "true" ]]; then
-            echo "::warning::Caller install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with pnpm_config_verify_store_integrity=true."
+            echo "::warning::Caller install failed while WP_CI_CACHE_ACTIVE=true (exit ${status}); retrying once against https://registry.npmjs.org/ with BUN_CONFIG_REGISTRY=https://registry.npmjs.org/."
             if [[ -n "${GITHUB_ENV:-}" ]]; then
               {
                 echo "WP_CI_CACHE_ACTIVE="
-                echo "pnpm_config_registry=https://registry.npmjs.org/"
-                echo "npm_config_registry=https://registry.npmjs.org/"
-                echo "pnpm_config_verify_store_integrity=true"
-                echo "npm_config_verify_store_integrity=true"
+                echo "BUN_CONFIG_REGISTRY=https://registry.npmjs.org/"
               } >> "${GITHUB_ENV}"
             fi
             env -u WP_CI_CACHE_ACTIVE \
-              pnpm_config_registry="https://registry.npmjs.org/" \
-              npm_config_registry="https://registry.npmjs.org/" \
-              pnpm_config_verify_store_integrity="true" \
-              npm_config_verify_store_integrity="true" \
+              BUN_CONFIG_REGISTRY="https://registry.npmjs.org/" \
               bash -leo pipefail -c "$INSTALL_COMMAND"
             exit $?
           fi

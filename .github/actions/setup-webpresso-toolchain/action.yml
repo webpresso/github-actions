@@ -1,8 +1,9 @@
 name: Set up Webpresso workflow toolchain
 description: >
-  Install the caller's pnpm (pnpm/action-setup reads package.json
-  packageManager), configure Node.js, install the caller-pinned Vite+ CLI, and
-  optionally install Bun.
+  Configure Node.js and Bun (preferring exact-version baked runner
+  binaries, falling back to the SHA-pinned setup actions), install the
+  caller-pinned Vite+ CLI, and configure the Bun install cache plus the
+  in-cluster CI cache registry proxy when one is offered and healthy.
 inputs:
   install-node:
     description: "Whether to configure Node.js via actions/setup-node"
@@ -13,9 +14,9 @@ inputs:
     required: false
     default: "26.13.0"
   package-manager-cache:
-    description: "actions/setup-node cache value; use pnpm or false"
+    description: "Kept for caller compatibility and ignored: setup-node never enables a package-manager cache (the Bun install cache below replaces it)"
     required: false
-    default: "pnpm"
+    default: "false"
   install-bun:
     description: "Whether to install Bun"
     required: false
@@ -26,18 +27,11 @@ inputs:
     default: "1.4.4"
 outputs:
   store_started_empty:
-    description: "Whether the pnpm store directory was empty before cache restore or install"
-    value: ${{ steps.pnpm_store.outputs.store_started_empty }}
+    description: "Whether the Bun install cache directory was empty before install (caller-compatible name)"
+    value: ${{ steps.bun_cache.outputs.store_started_empty }}
 runs:
   using: composite
   steps:
-    # No `version:`: pnpm/action-setup reads the caller's package.json
-    # packageManager itself and fails when it is missing, so the caller's
-    # manifest stays the single source of the pnpm version.
-    - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-      with:
-        run_install: false
-
     - name: Probe in-cluster CI cache
       shell: bash
       run: |
@@ -56,20 +50,19 @@ runs:
           exit 0
         fi
         {
-          echo "pnpm_config_registry=${base}/npm/"
-          echo "npm_config_registry=${base}/npm/"
+          echo "BUN_CONFIG_REGISTRY=${base}/npm/"
           echo "WP_CI_CACHE_ACTIVE=true"
         } >> "${GITHUB_ENV}"
         echo "npm registry traffic goes through the in-cluster CI cache."
 
-    - name: Configure self-hosted pnpm store
-      id: pnpm_store
+    - name: Configure Bun install cache
+      id: bun_cache
       shell: bash
       run: |
         set -euo pipefail
-        store_dir="${WP_CI_PNPM_STORE_DIR:-/home/runner/_work/_pnpm-store}"
-        store_parent="$(dirname "${store_dir}")"
-        check_dir="${pnpm_config_store_dir:-${npm_config_store_dir:-${store_dir}}}"
+        cache_dir="${WP_CI_BUN_CACHE_DIR:-/home/runner/_work/_bun-cache}"
+        cache_parent="$(dirname "${cache_dir}")"
+        check_dir="${BUN_INSTALL_CACHE_DIR:-${cache_dir}}"
         if [ ! -d "${check_dir}" ] || [ -z "$(ls -A "${check_dir}" 2>/dev/null)" ]; then
           store_started_empty="true"
         else
@@ -78,43 +71,257 @@ runs:
         if [ -n "${GITHUB_OUTPUT:-}" ]; then
           echo "store_started_empty=${store_started_empty}" >> "${GITHUB_OUTPUT}"
         fi
-        if [ -z "${pnpm_config_store_dir:-}" ] && [ -z "${npm_config_store_dir:-}" ] && [ -d "${store_parent}" ] && [ -w "${store_parent}" ]; then
-          {
-            echo "pnpm_config_store_dir=${store_dir}"
-            echo "npm_config_store_dir=${store_dir}"
-            if [ "${store_started_empty}" = "true" ]; then
-              echo "pnpm_config_verify_store_integrity=false"
-              echo "npm_config_verify_store_integrity=false"
-            fi
-            echo "pnpm_config_prefer_offline=true"
-            echo "npm_config_prefer_offline=true"
-          } >> "${GITHUB_ENV}"
-          echo "pnpm store configured at ${store_dir} (started_empty=${store_started_empty})."
+        # Bun has no store-integrity/offline analogue to export here: only the
+        # cache directory itself, and only when the caller has not already
+        # chosen one and this runner can actually use ours.
+        if [ -z "${BUN_INSTALL_CACHE_DIR:-}" ] && [ -d "${cache_parent}" ] && [ -w "${cache_parent}" ]; then
+          echo "BUN_INSTALL_CACHE_DIR=${cache_dir}" >> "${GITHUB_ENV}"
+          echo "Bun install cache configured at ${cache_dir} (started_empty=${store_started_empty})."
         fi
 
-    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-      if: ${{ inputs.install-node == 'true' && inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}
-      with:
-        node-version: ${{ inputs.node-version }}
-        cache: ${{ inputs.package-manager-cache }}
+    - name: Resolve baked Node.js
+      id: resolve_node
+      if: ${{ inputs.install-node == 'true' }}
+      shell: bash
+      env:
+        REQUESTED_NODE_VERSION: ${{ inputs.node-version }}
+      run: |
+        set -uo pipefail
+        requested="${REQUESTED_NODE_VERSION}"
+        found="false"
+        arch_raw="$(uname -m)"
+        case "${arch_raw}" in
+          x86_64|amd64) arch="x64" ;;
+          aarch64|arm64) arch="arm64" ;;
+          *) arch="${arch_raw}" ;;
+        esac
+        candidates=("/opt/hostedtoolcache/node/${requested}/${arch}/bin")
+        if command -v node >/dev/null 2>&1; then
+          candidates+=("$(dirname "$(command -v node)")")
+        fi
+        for bin_dir in "${candidates[@]}"; do
+          if [ ! -x "${bin_dir}/node" ]; then
+            continue
+          fi
+          version="$("${bin_dir}/node" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+          if [ "${version}" = "${requested}" ]; then
+            found="true"
+            if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+              printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+            fi
+            break
+          fi
+        done
+        echo "found=${found}" >> "${GITHUB_OUTPUT}"
 
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-      if: ${{ inputs.install-node == 'true' && (inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true') }}
+      if: ${{ inputs.install-node == 'true' && steps.resolve_node.outputs.found != 'true' }}
       with:
         node-version: ${{ inputs.node-version }}
         package-manager-cache: false
+
+    - name: Resolve baked Bun
+      id: resolve_bun
+      if: ${{ inputs.install-bun == 'true' }}
+      shell: bash
+      env:
+        REQUESTED_BUN_VERSION: ${{ inputs.bun-version }}
+      run: |
+        set -uo pipefail
+        requested="${REQUESTED_BUN_VERSION}"
+        found="false"
+        candidates=("/home/runner/.bun/bin")
+        if command -v bun >/dev/null 2>&1; then
+          candidates+=("$(dirname "$(command -v bun)")")
+        fi
+        for bin_dir in "${candidates[@]}"; do
+          if [ ! -x "${bin_dir}/bun" ]; then
+            continue
+          fi
+          version="$("${bin_dir}/bun" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+          if [ "${version}" = "${requested}" ]; then
+            found="true"
+            if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+              printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+            fi
+            break
+          fi
+        done
+        echo "found=${found}" >> "${GITHUB_OUTPUT}"
+
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      if: ${{ inputs.install-bun == 'true' && steps.resolve_bun.outputs.found != 'true' }}
+      with:
+        bun-version: ${{ inputs.bun-version }}
+
+    - name: Resolve baked Vite+
+      id: resolve_vp
+      shell: bash
+      run: |
+        set -uo pipefail
+        kind="unknown"
+        requirement=""
+        resolver="$(command -v bun || command -v node || true)"
+        if [ -n "${resolver}" ]; then
+          info_file="$(mktemp)"
+          "${resolver}" - > "${info_file}" 2>/dev/null <<'NODE'
+          const fs = require("node:fs");
+          let kind = "unknown";
+          let requirement = "";
+          const exact = /^\d+\.\d+\.\d+$/u;
+          try {
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const spec = pkg.devDependencies?.["vite-plus"] ?? pkg.dependencies?.["vite-plus"] ?? "";
+            if (exact.test(spec)) {
+              kind = "exact";
+              requirement = spec;
+            } else if (spec.startsWith("catalog:")) {
+              const name = spec.slice("catalog:".length);
+              let found = "";
+              try {
+                const txt = fs.readFileSync("bunfig.toml", "utf8");
+                const match = txt.match(/vite-plus\s*=\s*"([^"]+)"/u);
+                if (match) found = match[1];
+              } catch {}
+              if (!found) {
+                const cats = pkg.workspaces?.catalogs;
+                const entry = name ? cats?.[name] : cats;
+                found = entry?.["vite-plus"] ?? "";
+              }
+              if (exact.test(found)) {
+                kind = "exact";
+                requirement = found;
+              } else if (found) {
+                kind = "range";
+                requirement = found;
+              } else {
+                kind = "unknown";
+                requirement = spec;
+              }
+            } else if (spec) {
+              kind = "range";
+              requirement = spec;
+            }
+          } catch {}
+          console.log(kind);
+          console.log(requirement);
+        NODE
+          kind="$(sed -n '1p' "${info_file}")"
+          requirement="$(sed -n '2p' "${info_file}")"
+          rm -f "${info_file}"
+          if [ -z "${kind}" ]; then kind="unknown"; fi
+        fi
+        found="false"
+        if command -v vp >/dev/null 2>&1; then
+          vp_bin_dir="$(dirname "$(command -v vp)")"
+          vp_version="$(vp --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+          if [ "${kind}" = "exact" ] && [ "${vp_version}" = "${requirement}" ]; then
+            found="true"
+            if [ "${PATH%%:*}" != "${vp_bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+              printf '%s\n' "${vp_bin_dir}" >> "${GITHUB_PATH}"
+            fi
+          fi
+        fi
+        {
+          echo "found=${found}"
+          echo "kind=${kind}"
+          echo "requirement=${requirement}"
+        } >> "${GITHUB_OUTPUT}"
 
     # Bootstrap Vite+ directly from npmjs so a degraded CI cache proxy (passing
     # /-/ready while returning 5xx on metadata/tarballs) cannot break setup
     # before the caller install fallback runs.
     - uses: voidzero-dev/setup-vp@49c3e4e92c52e7f8392712a9267bbe71c5ab30e5 # v1.19.0
+      if: ${{ steps.resolve_vp.outputs.found != 'true' }}
       env:
-        npm_config_registry: https://registry.npmjs.org/
-        pnpm_config_registry: https://registry.npmjs.org/
+        BUN_CONFIG_REGISTRY: https://registry.npmjs.org/
       with:
         run-install: false
 
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      if: ${{ inputs.install-bun == 'true' }}
-      with:
-        bun-version: ${{ inputs.bun-version }}
+    - name: Assert Vite+ version
+      id: assert_vp
+      shell: bash
+      env:
+        VP_REQUIREMENT: ${{ steps.resolve_vp.outputs.requirement }}
+        VP_REQUIREMENT_KIND: ${{ steps.resolve_vp.outputs.kind }}
+      run: |
+        set -uo pipefail
+        if ! command -v vp >/dev/null 2>&1; then
+          echo "::error::vp is not on PATH after setup"
+          exit 1
+        fi
+        vp_version="$(vp --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+        if [ -z "${vp_version}" ]; then
+          echo "::error::could not parse vp --version output"
+          exit 1
+        fi
+        case "${VP_REQUIREMENT_KIND:-unknown}" in
+          exact)
+            if [ "${vp_version}" != "${VP_REQUIREMENT}" ]; then
+              echo "::error::vp ${vp_version} does not match the caller-pinned Vite+ version ${VP_REQUIREMENT}"
+              exit 1
+            fi
+            ;;
+          range)
+            satisfied="false"
+            if command -v bun >/dev/null 2>&1; then
+              if bun -e 'process.exit(Bun.semver.satisfies(process.argv[1], process.argv[2]) ? 0 : 1);' "${vp_version}" "${VP_REQUIREMENT}" >/dev/null 2>&1; then
+                satisfied="true"
+              fi
+            else
+              ver_lt() {
+                local a1 a2 a3 b1 b2 b3
+                IFS=. read -r a1 a2 a3 <<<"$1"
+                IFS=. read -r b1 b2 b3 <<<"$2"
+                [ "${a1:-0}" -lt "${b1:-0}" ] && return 0
+                [ "${a1:-0}" -gt "${b1:-0}" ] && return 1
+                [ "${a2:-0}" -lt "${b2:-0}" ] && return 0
+                [ "${a2:-0}" -gt "${b2:-0}" ] && return 1
+                [ "${a3:-0}" -lt "${b3:-0}" ] && return 0
+                return 1
+              }
+              ver_le() { [ "$1" = "$2" ] || ver_lt "$1" "$2"; }
+              ver_gt() { ! ver_le "$1" "$2"; }
+              ver_ge() { ! ver_lt "$1" "$2"; }
+              spec="${VP_REQUIREMENT}"
+              op=""
+              case "${spec}" in
+                ">="*) op=">="; spec="${spec#>=}" ;;
+                "<="*) op="<="; spec="${spec#<=}" ;;
+                ">"*) op=">"; spec="${spec#>}" ;;
+                "<"*) op="<"; spec="${spec#<}" ;;
+                "^"*) op="^"; spec="${spec#^}" ;;
+                "~"*) op="~"; spec="${spec#~}" ;;
+                "="*) op="="; spec="${spec#=}" ;;
+                *) op="=" ;;
+              esac
+              spec="$(printf '%s' "${spec}" | tr -d ' ')"
+              case "${op}" in
+                "=") [ "${vp_version}" = "${spec}" ] && satisfied="true" ;;
+                ">=") ver_ge "${vp_version}" "${spec}" && satisfied="true" ;;
+                "<=") ver_le "${vp_version}" "${spec}" && satisfied="true" ;;
+                ">") ver_gt "${vp_version}" "${spec}" && satisfied="true" ;;
+                "<") ver_lt "${vp_version}" "${spec}" && satisfied="true" ;;
+                "^"|"~")
+                  IFS=. read -r s1 s2 s3 <<<"${spec}"
+                  if [ "${op}" = "^" ] && [ "${s1:-0}" -gt 0 ]; then
+                    upper="$((s1 + 1)).0.0"
+                  else
+                    upper="${s1:-0}.$(( ${s2:-0} + 1 )).0"
+                  fi
+                  if ver_ge "${vp_version}" "${spec}" && ver_lt "${vp_version}" "${upper}"; then
+                    satisfied="true"
+                  fi
+                  ;;
+              esac
+            fi
+            if [ "${satisfied}" != "true" ]; then
+              echo "::error::vp ${vp_version} does not satisfy the caller Vite+ range ${VP_REQUIREMENT}"
+              exit 1
+            fi
+            ;;
+          *)
+            echo "No exact Vite+ requirement could be resolved from the caller manifest/catalog; accepting vp ${vp_version}."
+            ;;
+        esac
+        echo "vp ${vp_version} satisfies the caller Vite+ requirement."
