@@ -339,7 +339,7 @@ describe("shared toolchain wiring", () => {
   it("the release workflow uses the shared toolchain setup", () => {
     const steps = stepsOf(dig(loadYaml(WORKFLOW_RELEASE), "jobs", "release"));
     expect(extractUses(steps)).toContain(SETUP_TOOLCHAIN_USES);
-    expect(readRepoFile(WORKFLOW_RELEASE)).not.toInclude("Resolve caller pnpm version");
+    expect(readRepoFile(WORKFLOW_RELEASE)).toInclude("bun run version");
   });
 
   it("the shared toolchain action is fully pinned", () => {
@@ -351,32 +351,36 @@ describe("shared toolchain wiring", () => {
     expect(digString(inputs["install-node"], "default")).toBe("true");
     expect(digString(inputs["node-version"], "default")).toBe("26.13.0");
     expect(digString(inputs["bun-version"], "default")).toBe("1.4.4");
-    expect(usesValues).toContain("pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413");
+    // package-manager-cache is kept for caller compatibility, defaults false,
+    // and is ignored: setup-node always receives false.
+    expect(digString(inputs["package-manager-cache"], "default")).toBe("false");
+    expect(digString(inputs["package-manager-cache"], "description")).toInclude("ignored");
     expect(usesValues).toContain("actions/setup-node@820762786026740c76f36085b0efc47a31fe5020");
     expect(usesValues).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
+    expect(dig(action, "outputs", "store_started_empty", "value")).toBe(
+      "${{ steps.bun_cache.outputs.store_started_empty }}",
+    );
+    expect(digString(action, "outputs", "store_started_empty", "description")).toInclude(
+      "Bun install cache",
+    );
 
-    const cacheEnabledSetup = steps.find(
-      (step) =>
-        digString(step, "if") ===
-        "${{ inputs.install-node == 'true' && inputs.package-manager-cache != 'false' && env.WP_CI_CACHE_ACTIVE != 'true' }}",
+    const setupNodeSteps = steps.filter(
+      (step) => usesOfStep(step) === "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
     );
-    expect(cacheEnabledSetup === undefined ? undefined : usesOfStep(cacheEnabledSetup)).toBe(
-      "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+    expect(setupNodeSteps.length).toBe(1);
+    const setupNode = setupNodeSteps[0];
+    expect(digString(setupNode, "if")).toBe(
+      "${{ inputs.install-node == 'true' && steps.resolve_node.outputs.found != 'true' }}",
     );
-    expect(dig(cacheEnabledSetup, "with", "cache")).toBe("${{ inputs.package-manager-cache }}");
-
-    const cacheDisabledSetup = steps.find(
-      (step) =>
-        digString(step, "if") ===
-        "${{ inputs.install-node == 'true' && (inputs.package-manager-cache == 'false' || env.WP_CI_CACHE_ACTIVE == 'true') }}",
-    );
-    expect(cacheDisabledSetup === undefined ? undefined : usesOfStep(cacheDisabledSetup)).toBe(
-      "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
-    );
-    expect(dig(cacheDisabledSetup, "with", "package-manager-cache")).toBe(false);
+    expect(dig(setupNode, "with", "node-version")).toBe("${{ inputs.node-version }}");
+    expect(dig(setupNode, "with", "package-manager-cache")).toBe(false);
+    expect(dig(setupNode, "with", "cache")).toBeUndefined();
 
     const setupBun = steps.find(
       (step) => usesOfStep(step) === "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+    );
+    expect(digString(setupBun, "if")).toBe(
+      "${{ inputs.install-bun == 'true' && steps.resolve_bun.outputs.found != 'true' }}",
     );
     expect(dig(setupBun, "with", "bun-version")).toBe("${{ inputs.bun-version }}");
     for (const value of usesValues) {
@@ -395,6 +399,8 @@ describe("shared toolchain wiring", () => {
     );
 
     expect(setupVp).toBeDefined();
+    expect(digString(setupVp, "if")).toBe("${{ steps.resolve_vp.outputs.found != 'true' }}");
+    expect(dig(setupVp, "env", "BUN_CONFIG_REGISTRY")).toBe("https://registry.npmjs.org/");
     expect(dig(setupVp, "with", "run-install")).toBe(false);
     expect(Object.keys(asRecord(dig(action, "inputs"), "inputs"))).not.toContain(
       "cli-global-packages",
@@ -649,11 +655,23 @@ describe("login-only wp caller surface", () => {
     expect(Object.keys(jobs).sort()).toStrictEqual(["scan", "security"]);
     const scan = jobs["scan"];
     expect(dig(scan, "permissions")).toStrictEqual({ contents: "read" });
-    expect(stepsOf(scan).map((step) => usesOfStep(step))).toStrictEqual([
+    expect(
+      stepsOf(scan)
+        .map((step) => usesOfStep(step))
+        .filter((value) => value !== undefined),
+    ).toStrictEqual([
       "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
       "gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e",
       "google/osv-scanner-action/osv-scanner-action@6e4298ebc4db23e847df9b2e2de2939d6f066c67",
     ]);
+    const scannerResolve = stepsOf(scan).find(
+      (step) => step["name"] === "Resolve baked security scanners",
+    );
+    expect(dig(scannerResolve, "env", "GITLEAKS_VERSION")).toBe("8.30.1");
+    expect(dig(scannerResolve, "env", "TRUFFLEHOG_VERSION")).toBe("3.100.1");
+    expect(String(dig(scannerResolve, "run"))).toInclude(
+      "${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}",
+    );
 
     // A failed scan must fail the `security` check, not skip it: a skipped
     // required check passes branch protection.
@@ -845,7 +863,7 @@ describe("toolchain exceptions", () => {
 
     // Deliberately excluded from the shared-toolchain invariant above: this
     // gate runs the repo's own contract suite and is never called by a
-    // consumer, so it does not install pnpm/Vite+. The remote setup-wp pin
+    // consumer, so it does not install the shared toolchain. The remote setup-wp pin
     // appears in the one job that proves it resolves, and nowhere else.
     expect(allUses(workflow)).not.toContain(SETUP_TOOLCHAIN_USES);
     for (const [name, otherJob] of Object.entries(asRecord(dig(workflow, "jobs"), "jobs"))) {
@@ -1021,8 +1039,8 @@ describe("changesets-release App token and merge-queue hold", () => {
     const secrets = workflowCallSecrets(workflow);
 
     expect(dig(inputs, "install_command", "required")).toBe(true);
-    expect(dig(inputs, "version_command", "default")).toBe("pnpm run version");
-    expect(dig(inputs, "publish_command", "default")).toBe("pnpm run release:publish");
+    expect(dig(inputs, "version_command", "default")).toBe("bun run version");
+    expect(dig(inputs, "publish_command", "default")).toBe("bun run release:publish");
     expect(dig(inputs, "require_checks", "default")).toBe("");
     expect(dig(inputs, "github_app_id")).toStrictEqual({
       description:
@@ -1655,41 +1673,45 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     expect(down.githubEnv).toBe("");
     expect(down.stdout).toInclude("not ready");
 
-    // Healthy curl -> exports pnpm_config_registry and WP_CI_CACHE_ACTIVE=true
+    // Healthy curl -> exports BUN_CONFIG_REGISTRY and WP_CI_CACHE_ACTIVE=true only.
     const ok = runProbe(
       { WP_CI_CACHE: "http://ci-cache.ci-cache.svc:3128" },
       "#!/usr/bin/env bash\necho ok > /dev/null\n",
     );
     expect(ok.githubEnv).toBe(
-      "pnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nnpm_config_registry=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
+      "BUN_CONFIG_REGISTRY=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
     );
+    expect(ok.githubEnv).not.toInclude("npm_config_registry");
+    expect(ok.githubEnv).not.toInclude("pnpm_config_");
   });
 
-  it("configures self-hosted pnpm store and scopes verify_store_integrity=false to empty stores only", () => {
+  it("configures the Bun install cache and reports whether it started empty", () => {
     const action = loadYaml(ACTION_TOOLCHAIN);
     expect(dig(action, "outputs", "store_started_empty", "value")).toBe(
-      "${{ steps.pnpm_store.outputs.store_started_empty }}",
+      "${{ steps.bun_cache.outputs.store_started_empty }}",
     );
     const runs = asRecord(action["runs"], "setup-webpresso-toolchain runs");
     const steps = Array.isArray(runs["steps"]) ? runs["steps"] : [];
-    const storeStep = steps.find(
+    const cacheStep = steps.find(
       (step) =>
         typeof step === "object" &&
         step !== null &&
-        (step as Record<string, unknown>)["name"] === "Configure self-hosted pnpm store",
+        (step as Record<string, unknown>)["name"] === "Configure Bun install cache",
     ) as Record<string, unknown> | undefined;
-    expect(storeStep).toBeDefined();
-    expect(storeStep?.["id"]).toBe("pnpm_store");
-    const storeScript = String(storeStep?.["run"] ?? "");
-    expect(storeScript).toInclude("/home/runner/_work/_pnpm-store");
+    expect(cacheStep).toBeDefined();
+    expect(cacheStep?.["id"]).toBe("bun_cache");
+    const cacheScript = String(cacheStep?.["run"] ?? "");
+    expect(cacheScript).toInclude("/home/runner/_work/_bun-cache");
+    expect(cacheScript).toInclude("WP_CI_BUN_CACHE_DIR");
+    expect(cacheScript).toInclude("BUN_INSTALL_CACHE_DIR");
 
-    const runStore = (env: Record<string, string>) => {
-      const dir = makeTempDir("gha-pnpm-store-");
+    const runCache = (env: Record<string, string>) => {
+      const dir = makeTempDir("gha-bun-cache-");
       const envFile = join(dir, "github_env");
       const outFile = join(dir, "github_output");
       writeFileSync(envFile, "", "utf8");
       writeFileSync(outFile, "", "utf8");
-      const stdout = execFileSync("bash", ["-c", storeScript], {
+      const stdout = execFileSync("bash", ["-c", cacheScript], {
         env: {
           PATH: process.env["PATH"] ?? "/usr/bin:/bin",
           GITHUB_ENV: envFile,
@@ -1703,45 +1725,253 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       return { dir, stdout, githubEnv, githubOutput };
     };
 
-    const missingParent = runStore({
-      WP_CI_PNPM_STORE_DIR: "/nonexistent-work-dir-for-test/_pnpm-store",
-      pnpm_config_store_dir: "",
+    // Parent does not exist -> nothing exported, cache started empty.
+    const missingParent = runCache({
+      WP_CI_BUN_CACHE_DIR: "/nonexistent-work-dir-for-test/_bun-cache",
+      BUN_INSTALL_CACHE_DIR: "",
     });
     expect(missingParent.githubEnv).toBe("");
     expect(missingParent.githubOutput).toBe("store_started_empty=true\n");
 
-    const writableBase = makeTempDir("gha-pnpm-work-");
-    const writableStore = join(writableBase, "_pnpm-store");
-    const configuredEmpty = runStore({
-      WP_CI_PNPM_STORE_DIR: writableStore,
-      pnpm_config_store_dir: "",
+    const writableBase = makeTempDir("gha-bun-work-");
+    const writableCache = join(writableBase, "_bun-cache");
+    const configuredEmpty = runCache({
+      WP_CI_BUN_CACHE_DIR: writableCache,
+      BUN_INSTALL_CACHE_DIR: "",
     });
     expect(configuredEmpty.githubOutput).toBe("store_started_empty=true\n");
-    expect(configuredEmpty.githubEnv).toBe(
-      `pnpm_config_store_dir=${writableStore}\nnpm_config_store_dir=${writableStore}\npnpm_config_verify_store_integrity=false\nnpm_config_verify_store_integrity=false\npnpm_config_prefer_offline=true\nnpm_config_prefer_offline=true\n`,
-    );
-    expect(configuredEmpty.stdout).toInclude(`pnpm store configured at ${writableStore}`);
+    expect(configuredEmpty.githubEnv).toBe(`BUN_INSTALL_CACHE_DIR=${writableCache}\n`);
+    expect(configuredEmpty.stdout).toInclude(`Bun install cache configured at ${writableCache}`);
 
-    // Pre-populated store -> store_started_empty=false and verify_store_integrity=false MUST NOT be exported
-    execFileSync("mkdir", ["-p", writableStore]);
-    writeFileSync(join(writableStore, "v10-marker"), "warm", "utf8");
-    const configuredWarm = runStore({
-      WP_CI_PNPM_STORE_DIR: writableStore,
-      pnpm_config_store_dir: "",
+    // Pre-populated cache -> store_started_empty=false, cache dir still exported.
+    execFileSync("mkdir", ["-p", writableCache]);
+    writeFileSync(join(writableCache, "warm-entry"), "warm", "utf8");
+    const configuredWarm = runCache({
+      WP_CI_BUN_CACHE_DIR: writableCache,
+      BUN_INSTALL_CACHE_DIR: "",
     });
     expect(configuredWarm.githubOutput).toBe("store_started_empty=false\n");
-    expect(configuredWarm.githubEnv).toBe(
-      `pnpm_config_store_dir=${writableStore}\nnpm_config_store_dir=${writableStore}\npnpm_config_prefer_offline=true\nnpm_config_prefer_offline=true\n`,
-    );
-    expect(configuredWarm.githubEnv).not.toInclude("pnpm_config_verify_store_integrity=false");
-    expect(configuredWarm.githubEnv).not.toInclude("npm_config_verify_store_integrity=false");
+    expect(configuredWarm.githubEnv).toBe(`BUN_INSTALL_CACHE_DIR=${writableCache}\n`);
 
-    const alreadySet = runStore({
-      WP_CI_PNPM_STORE_DIR: writableStore,
-      pnpm_config_store_dir: "/custom/store",
+    // Pre-set BUN_INSTALL_CACHE_DIR is respected: check_dir follows it and
+    // nothing is exported over the caller's choice.
+    const alreadySet = runCache({
+      WP_CI_BUN_CACHE_DIR: writableCache,
+      BUN_INSTALL_CACHE_DIR: join(writableBase, "caller-chosen-cache"),
     });
     expect(alreadySet.githubEnv).toBe("");
     expect(alreadySet.githubOutput).toBe("store_started_empty=true\n");
+
+    // Parent exists but is not writable -> nothing exported.
+    const unwritableBase = makeTempDir("gha-bun-nowrite-");
+    execFileSync("chmod", ["0555", unwritableBase]);
+    try {
+      const unwritable = runCache({
+        WP_CI_BUN_CACHE_DIR: join(unwritableBase, "_bun-cache"),
+        BUN_INSTALL_CACHE_DIR: "",
+      });
+      expect(unwritable.githubEnv).toBe("");
+      expect(unwritable.githubOutput).toBe("store_started_empty=true\n");
+    } finally {
+      execFileSync("chmod", ["0755", unwritableBase]);
+    }
+
+    // Bun has no integrity/offline exports in either state.
+    expect(configuredEmpty.githubEnv).not.toInclude("verify_store_integrity");
+    expect(configuredWarm.githubEnv).not.toInclude("prefer_offline");
+  });
+
+  it("resolves baked Node.js and Bun by exact requested version and appends GITHUB_PATH on a hit", () => {
+    const action = loadYaml(ACTION_TOOLCHAIN);
+    const steps = stepsOf(dig(action, "runs"));
+
+    const makeStub = (tool: string, versionOutput: string): string => {
+      const dir = makeTempDir(`gha-stub-${tool}-`);
+      const binDir = join(dir, "bin");
+      execFileSync("mkdir", ["-p", binDir]);
+      writeFileSync(join(binDir, tool), `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`, {
+        mode: 0o755,
+      });
+      return binDir;
+    };
+
+    const runResolve = (
+      stepId: string,
+      options: { stubBin: string; env: Record<string, string>; firstOnPath?: boolean; cwd?: string },
+    ) => {
+      const step = steps.find((candidate) => candidate["id"] === stepId);
+      expect(step, stepId).toBeDefined();
+      const script = String(step?.["run"] ?? "");
+      const dir = makeTempDir(`gha-resolve-${stepId}-`);
+      const pathFile = join(dir, "github_path");
+      const outFile = join(dir, "github_output");
+      writeFileSync(pathFile, "", "utf8");
+      writeFileSync(outFile, "", "utf8");
+      const pathValue = options.firstOnPath
+        ? `${options.stubBin}:/usr/bin:/bin`
+        : `/usr/bin:/bin:${options.stubBin}`;
+      const stdout = execFileSync("bash", ["-c", script], {
+        cwd: options.cwd ?? dir,
+        env: {
+          PATH: pathValue,
+          GITHUB_PATH: pathFile,
+          GITHUB_OUTPUT: outFile,
+          ...options.env,
+        },
+        encoding: "utf8",
+      });
+      return {
+        stdout,
+        githubPath: readRepoFile(pathFile),
+        githubOutput: readRepoFile(outFile),
+      };
+    };
+
+    // Non-default requested Node.js version drives the match (not the default).
+    const nodeBin = makeStub("node", "v99.1.2");
+    const nodeHit = runResolve("resolve_node", {
+      stubBin: nodeBin,
+      env: { REQUESTED_NODE_VERSION: "99.1.2" },
+    });
+    expect(nodeHit.githubOutput).toBe("found=true\n");
+    expect(nodeHit.githubPath).toBe(`${nodeBin}\n`);
+
+    // Already first on PATH -> found, but nothing appended.
+    const nodeFirst = runResolve("resolve_node", {
+      stubBin: nodeBin,
+      env: { REQUESTED_NODE_VERSION: "99.1.2" },
+      firstOnPath: true,
+    });
+    expect(nodeFirst.githubOutput).toBe("found=true\n");
+    expect(nodeFirst.githubPath).toBe("");
+
+    // Version mismatch -> not found, so the pinned setup-node step runs.
+    const nodeMiss = runResolve("resolve_node", {
+      stubBin: nodeBin,
+      env: { REQUESTED_NODE_VERSION: "26.13.0" },
+    });
+    expect(nodeMiss.githubOutput).toBe("found=false\n");
+    expect(nodeMiss.githubPath).toBe("");
+    const setupNode = steps.find(
+      (step) => usesOfStep(step) === "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+    );
+    expect(digString(setupNode, "if")).toInclude("steps.resolve_node.outputs.found != 'true'");
+
+    // Non-default requested Bun version drives the match.
+    const bunBin = makeStub("bun", "9.9.9");
+    const bunHit = runResolve("resolve_bun", {
+      stubBin: bunBin,
+      env: { REQUESTED_BUN_VERSION: "9.9.9" },
+    });
+    expect(bunHit.githubOutput).toBe("found=true\n");
+    expect(bunHit.githubPath).toBe(`${bunBin}\n`);
+
+    const bunMiss = runResolve("resolve_bun", {
+      stubBin: bunBin,
+      env: { REQUESTED_BUN_VERSION: "1.4.4" },
+    });
+    expect(bunMiss.githubOutput).toBe("found=false\n");
+    expect(bunMiss.githubPath).toBe("");
+    const setupBun = steps.find(
+      (step) => usesOfStep(step) === "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+    );
+    expect(digString(setupBun, "if")).toInclude("steps.resolve_bun.outputs.found != 'true'");
+  });
+
+  it("resolves baked Vite+ only on an exact manifest match and asserts range satisfaction after setup-vp", () => {
+    const action = loadYaml(ACTION_TOOLCHAIN);
+    const steps = stepsOf(dig(action, "runs"));
+    const resolveStep = steps.find((candidate) => candidate["id"] === "resolve_vp");
+    const assertStep = steps.find((candidate) => candidate["id"] === "assert_vp");
+    expect(resolveStep).toBeDefined();
+    expect(assertStep).toBeDefined();
+    const resolveScript = String(resolveStep?.["run"] ?? "");
+    const assertScript = String(assertStep?.["run"] ?? "");
+
+    const makeStubVp = (versionOutput: string): string => {
+      const dir = makeTempDir("gha-stub-vp-");
+      const binDir = join(dir, "bin");
+      execFileSync("mkdir", ["-p", binDir]);
+      writeFileSync(join(binDir, "vp"), `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`, {
+        mode: 0o755,
+      });
+      return binDir;
+    };
+
+    const runResolveVp = (manifestSpec: string, stubBin: string) => {
+      const dir = makeTempDir("gha-resolve-vp-");
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ private: true, devDependencies: { "vite-plus": manifestSpec } }),
+        "utf8",
+      );
+      const pathFile = join(dir, "github_path");
+      const outFile = join(dir, "github_output");
+      writeFileSync(pathFile, "", "utf8");
+      writeFileSync(outFile, "", "utf8");
+      execFileSync("bash", ["-c", resolveScript], {
+        cwd: dir,
+        env: {
+          PATH: `/usr/bin:/bin:${stubBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+          GITHUB_PATH: pathFile,
+          GITHUB_OUTPUT: outFile,
+        },
+        encoding: "utf8",
+      });
+      return { githubPath: readRepoFile(pathFile), githubOutput: readRepoFile(outFile) };
+    };
+
+    const exactHit = runResolveVp("0.1.0", makeStubVp("vp v0.1.0"));
+    expect(exactHit.githubOutput).toInclude("found=true\n");
+    expect(exactHit.githubOutput).toInclude("kind=exact\n");
+    expect(exactHit.githubOutput).toInclude("requirement=0.1.0\n");
+    expect(exactHit.githubPath.split("\n").filter(Boolean)).toHaveLength(1);
+
+    const exactMiss = runResolveVp("0.1.0", makeStubVp("vp v0.2.0"));
+    expect(exactMiss.githubOutput).toInclude("found=false\n");
+    expect(exactMiss.githubPath).toBe("");
+
+    // A range is left for setup-vp to resolve; the assert step then proves
+    // the resolved version satisfies it.
+    const range = runResolveVp("^0.1.0", makeStubVp("vp v0.1.5"));
+    expect(range.githubOutput).toInclude("found=false\n");
+    expect(range.githubOutput).toInclude("kind=range\n");
+
+    const runAssert = (stubBin: string, kind: string, requirement: string): number => {
+      try {
+        execFileSync("bash", ["-c", assertScript], {
+          env: {
+            PATH: `/usr/bin:/bin:${stubBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+            VP_REQUIREMENT_KIND: kind,
+            VP_REQUIREMENT: requirement,
+          },
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+        return 0;
+      } catch (error) {
+        return (error as { status?: number }).status ?? 1;
+      }
+    };
+    expect(runAssert(makeStubVp("vp v0.1.5"), "range", "^0.1.0")).toBe(0);
+    expect(runAssert(makeStubVp("vp v0.9.0"), "range", "^0.1.0")).not.toBe(0);
+    expect(runAssert(makeStubVp("vp v0.1.0"), "exact", "0.1.0")).toBe(0);
+    expect(runAssert(makeStubVp("vp v0.1.1"), "exact", "0.1.0")).not.toBe(0);
+
+    const setupVp = steps.find(
+      (step) =>
+        usesOfStep(step) === "voidzero-dev/setup-vp@49c3e4e92c52e7f8392712a9267bbe71c5ab30e5",
+    );
+    expect(digString(setupVp, "if")).toInclude("steps.resolve_vp.outputs.found != 'true'");
+  });
+
+  it("every reusable workflow installs caller dependencies through the Bun registry fallback", () => {
+    for (const path of SETUP_WP_WORKFLOWS) {
+      const contents = readRepoFile(path);
+      expect(contents, path).toInclude("BUN_CONFIG_REGISTRY=https://registry.npmjs.org/");
+      expect(contents, path).not.toInclude("pnpm_config_");
+      expect(contents, path).not.toInclude("WP_CI_PNPM_STORE_DIR");
+    }
   });
 
   it("skips caller verify step in cloudflare-preview.yml when mode is destroy", () => {

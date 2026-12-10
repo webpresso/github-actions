@@ -79,11 +79,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -sSL --fail-with-body --retry 4 --retry-delay 2 -o "${RUNNER_TEMP}/zizmor.tar.gz" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ZIZMOR_SHA256}  ${RUNNER_TEMP}/zizmor.tar.gz" | sha256sum -c -
-          tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
-          "${RUNNER_TEMP}/zizmor" --persona=regular --format=github -- .github
+          zizmor_bin=""
+          baked_candidates=()
+          if command -v zizmor >/dev/null 2>&1; then
+            baked_candidates+=("$(dirname "$(command -v zizmor)")")
+          fi
+          baked_candidates+=("${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}/zizmor/${ZIZMOR_VERSION}/bin")
+          for bin_dir in "${baked_candidates[@]}"; do
+            if [ ! -x "${bin_dir}/zizmor" ]; then
+              continue
+            fi
+            version="$("${bin_dir}/zizmor" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+            if [ "${version}" = "${ZIZMOR_VERSION}" ]; then
+              zizmor_bin="${bin_dir}/zizmor"
+              if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+                printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+              fi
+              break
+            fi
+          done
+          if [ -z "${zizmor_bin}" ]; then
+            curl -sSL --fail-with-body --retry 4 --retry-delay 2 -o "${RUNNER_TEMP}/zizmor.tar.gz" \
+              "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+            echo "${ZIZMOR_SHA256}  ${RUNNER_TEMP}/zizmor.tar.gz" | sha256sum -c -
+            tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
+            zizmor_bin="${RUNNER_TEMP}/zizmor"
+          fi
+          "${zizmor_bin}" --persona=regular --format=github -- .github
 
   # setup-vp falls back to the moving latest release for an unresolved catalog.
   # Capture that value in its own job so the fixed valid routes can prove they
@@ -106,18 +128,29 @@ jobs:
           cat > package.json <<'JSON'
           {
             "private": true,
-            "packageManager": "pnpm@10.34.9",
+            "packageManager": "bun@1.4.4",
             "devDependencies": {
               "vite-plus": "catalog:missing"
             }
           }
           JSON
-          cat > pnpm-workspace.yaml <<'YAML'
-          catalogs:
-            vp:
-              vite-plus: 0.1.1
-          YAML
-          printf "lockfileVersion: '9.0'\n" > pnpm-lock.yaml
+          cat > bunfig.toml <<'TOML'
+          [catalogs.vp]
+          vite-plus = "0.1.1"
+          TOML
+          cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "catalog:missing"
+                }
+              }
+            },
+            "packages": {}
+          }
+          JSON
 
       - uses: ./.github/actions/setup-webpresso-toolchain
         with:
@@ -164,7 +197,7 @@ jobs:
           cat > package.json <<'JSON'
           {
             "private": true,
-            "packageManager": "pnpm@10.34.9",
+            "packageManager": "bun@1.4.4",
             "devDependencies": {
               "vite-plus": "PLACEHOLDER"
             }
@@ -175,33 +208,44 @@ jobs:
             manifest-range)
               sed -i.bak 's/PLACEHOLDER/^0.1.0/' package.json
               rm package.json.bak
-              cat > pnpm-lock.yaml <<'YAML'
-          lockfileVersion: '9.0'
-          importers:
-            .:
-              devDependencies:
-                vite-plus:
-                  specifier: ^0.1.0
-                  version: 0.1.0
-          YAML
+              cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "^0.1.0"
+                }
+              }
+            },
+            "packages": {
+              "vite-plus": ["vite-plus@0.1.0", "", {}, "sha512-fixture"]
+            }
+          }
+          JSON
               ;;
             named-catalog)
               sed -i.bak 's/PLACEHOLDER/catalog:vp/' package.json
               rm package.json.bak
-              cat > pnpm-workspace.yaml <<'YAML'
-          catalogs:
-            vp:
-              vite-plus: 0.1.1
-          YAML
-              cat > pnpm-lock.yaml <<'YAML'
-          lockfileVersion: '9.0'
-          importers:
-            .:
-              devDependencies:
-                vite-plus:
-                  specifier: catalog:vp
-                  version: 0.1.1
-          YAML
+              cat > bunfig.toml <<'TOML'
+          [catalogs.vp]
+          vite-plus = "0.1.1"
+          TOML
+              cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "catalog:vp"
+                }
+              }
+            },
+            "packages": {
+              "vite-plus": ["vite-plus@0.1.1", "", {}, "sha512-fixture"]
+            }
+          }
+          JSON
               ;;
             *)
               echo "::error::unknown fixture ${FIXTURE}"
@@ -582,7 +626,7 @@ jobs:
           fi
           echo "the pinned setup-wp installed ${resolved} and skipped sign-in"
 
-  pnpm-store-scoping:
+  bun-cache-scoping:
     needs: contract-tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -591,32 +635,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store_state: [empty, warm]
+        cache_state: [empty, warm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Prepare fixture and store state
+      - name: Prepare fixture and cache state
         shell: bash
         env:
-          STORE_STATE: ${{ matrix.store_state }}
+          CACHE_STATE: ${{ matrix.cache_state }}
         run: |
           set -euo pipefail
           cat > package.json <<'JSON'
           {
-            "name": "store-scoping-fixture",
+            "name": "bun-cache-scoping-fixture",
             "private": true,
-            "packageManager": "pnpm@10.18.2"
+            "packageManager": "bun@1.4.4"
           }
           JSON
-          store_dir="${RUNNER_TEMP}/pnpm-store-${STORE_STATE}"
-          rm -rf "${store_dir}"
-          if [[ "${STORE_STATE}" == "warm" ]]; then
-            mkdir -p "${store_dir}"
-            touch "${store_dir}/warm-entry"
+          cache_dir="${RUNNER_TEMP}/bun-cache-${CACHE_STATE}"
+          rm -rf "${cache_dir}"
+          if [[ "${CACHE_STATE}" == "warm" ]]; then
+            mkdir -p "${cache_dir}"
+            touch "${cache_dir}/warm-entry"
           fi
-          echo "WP_CI_PNPM_STORE_DIR=${store_dir}" >> "${GITHUB_ENV}"
+          echo "WP_CI_BUN_CACHE_DIR=${cache_dir}" >> "${GITHUB_ENV}"
 
       - id: toolchain
         uses: ./.github/actions/setup-webpresso-toolchain
@@ -624,23 +668,21 @@ jobs:
           package-manager-cache: false
           install-bun: false
 
-      - name: Assert store_started_empty and verify_store_integrity scoping
+      - name: Assert store_started_empty and BUN_INSTALL_CACHE_DIR scoping
         shell: bash
         env:
-          STORE_STATE: ${{ matrix.store_state }}
+          CACHE_STATE: ${{ matrix.cache_state }}
           STORE_STARTED_EMPTY: ${{ steps.toolchain.outputs.store_started_empty }}
         run: |
           set -euo pipefail
-          if [[ "${STORE_STATE}" == "empty" ]]; then
+          expected_cache_dir="${RUNNER_TEMP}/bun-cache-${CACHE_STATE}"
+          test "${BUN_INSTALL_CACHE_DIR:-}" = "${expected_cache_dir}"
+          if [[ "${CACHE_STATE}" == "empty" ]]; then
             test "${STORE_STARTED_EMPTY}" = "true"
-            test "${pnpm_config_verify_store_integrity:-}" = "false"
-            test "${npm_config_verify_store_integrity:-}" = "false"
           else
             test "${STORE_STARTED_EMPTY}" = "false"
-            test -z "${pnpm_config_verify_store_integrity:-}"
-            test -z "${npm_config_verify_store_integrity:-}"
           fi
-          echo "Verified store_state=${STORE_STATE} -> store_started_empty=${STORE_STARTED_EMPTY}"
+          echo "Verified cache_state=${CACHE_STATE} -> store_started_empty=${STORE_STARTED_EMPTY}, BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR}"
 
   ci-cache-fallback:
     needs: contract-tests
@@ -661,7 +703,7 @@ jobs:
           {
             "name": "ci-cache-fallback-fixture",
             "private": true,
-            "packageManager": "pnpm@10.34.9",
+            "packageManager": "bun@1.4.4",
             "dependencies": {
               "ms": "2.1.3"
             }
@@ -703,26 +745,24 @@ jobs:
           curl --fail --silent --show-error "http://ci-cache.ci-cache.svc:${port}/-/ready?route=npm" >/dev/null
           {
             echo "WP_CI_CACHE=http://ci-cache.ci-cache.svc:${port}"
-            echo "WP_CI_PNPM_STORE_DIR=${RUNNER_TEMP}/ci-cache-pnpm-store"
+            echo "WP_CI_BUN_CACHE_DIR=${RUNNER_TEMP}/ci-cache-bun-cache"
           } >> "${GITHUB_ENV}"
 
       - id: toolchain
         uses: ./.github/actions/setup-webpresso-toolchain
         with:
           package-manager-cache: false
-          install-bun: false
 
       - name: Assert CI cache was activated before install
         shell: bash
         run: |
           set -euo pipefail
           test "${WP_CI_CACHE_ACTIVE:-}" = "true"
-          [[ "${pnpm_config_registry:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
-          [[ "${npm_config_registry:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
+          [[ "${BUN_CONFIG_REGISTRY:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
 
-      - uses: ./.github/actions/pnpm-install
+      - uses: ./.github/actions/bun-install
         with:
-          command: pnpm install --no-frozen-lockfile
+          command: bun install --no-frozen-lockfile
 
       - name: Assert fallback to registry.npmjs.org succeeded and reset CI cache env
         shell: bash
@@ -730,12 +770,9 @@ jobs:
           set -euo pipefail
           test -d node_modules/ms
           test -z "${WP_CI_CACHE_ACTIVE:-}"
-          test "${pnpm_config_registry:-}" = "https://registry.npmjs.org/"
-          test "${npm_config_registry:-}" = "https://registry.npmjs.org/"
-          test "${pnpm_config_verify_store_integrity:-}" = "true"
-          test "${npm_config_verify_store_integrity:-}" = "true"
+          test "${BUN_CONFIG_REGISTRY:-}" = "https://registry.npmjs.org/"
           grep -q "/-/ready?route=npm" "${RUNNER_TEMP}/stub-registry.log"
-          grep -Eq "/npm/(ms|pnpm/)" "${RUNNER_TEMP}/stub-registry.log"
+          grep -Eq "/npm/(ms|bun/)" "${RUNNER_TEMP}/stub-registry.log"
           echo "Verified CI cache fallback succeeded after stub registry 503"
 
   update-v1-tag:
@@ -751,7 +788,7 @@ jobs:
       - wait-for-checks-bounded-failure
       - setup-wp-live-skip
       - setup-wp-remote-pin
-      - pnpm-store-scoping
+      - bun-cache-scoping
       - ci-cache-fallback
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
