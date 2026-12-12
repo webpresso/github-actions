@@ -1,0 +1,1 @@
+../../../../../../../../versions/0.0.28/package-root/catalog/agent/agents/explorer.md

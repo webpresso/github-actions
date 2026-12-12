@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "rules": {
+    "agent-guide.md": {
+      "outputSha256": "6d873bd12e7e07a1f1cc1f1fbf2644c1cbda4ee97c3f5f7498aab7e727febaf0"
+    },
+    "agent-scratch-write-policy.md": {
+      "outputSha256": "d9c80fbf88cc304df8a29ba655818d46cb76c32d48c3b129cbfea6f980bdb93f"
+    },
+    "blueprint-scoping.md": {
+      "outputSha256": "60c314d2cc078136541a5a88a56cd10a0610092e17eddc596a0d044c706d757d"
+    },
+    "changeset-release.md": {
+      "outputSha256": "0b5298a7d547c63fc5ff036fdf8ec62d4d404d874c991945291af413a20c02ad"
+    },
+    "ci-cost-local-first.md": {
+      "outputSha256": "a540eb58c6c2513eb8af34905c727e040f6790e45f1265f390382b2d93d45801"
+    },
+    "ci-test-perf.md": {
+      "outputSha256": "4e9ed31069529f2c71ba451e8d4cc105f85ce4f153958caa5bff6b54f53e4e7b"
+    },
+    "cmd-execution.md": {
+      "outputSha256": "b03ee445e4515a8eab620156b5932eb3e33ad756348ec4718608128193f4eab8"
+    },
+    "docker-host-path-mounting.md": {
+      "outputSha256": "a3249bb8154c5f2ecefbfb61b7d7312c3bf9f6d8a3c7834b3003ca67cc05b8e6"
+    },
+    "engineering-principles.md": {
+      "outputSha256": "00e1cf361e056e2f83709a279ad674db55d8aae3d94ad5799b3f8aa892f307ca"
+    },
+    "evidence-discipline.md": {
+      "outputSha256": "7ea4517d117cbdfe3d6b8010d78c7d58ac21592a63b6cf720f495a7872646d79"
+    },
+    "extraction-parity.md": {
+      "outputSha256": "b367198043d9fe559a27ada602e2350fae9e280186707aa51de23d91ec454447"
+    },
+    "generated-code-governance.md": {
+      "outputSha256": "07ceaf4ca26b12d72be80f1f0b437b0269ce94f7dce890ccb307898a776aebe1"
+    },
+    "hook-hot-path.md": {
+      "outputSha256": "66c1c99358f1e0147995d45bd3effbf607545f1904efe669ca5a809cb0cf333a"
+    },
+    "import-layering.md": {
+      "outputSha256": "6433bb46fd44c5985405fcf759ee61e26bb51de346ceda97b25f5db704e7e32a"
+    },
+    "in-flight-friction-report.md": {
+      "outputSha256": "b75fb7ffa92c50039a050a1000e7c64980ae87c612ad56f478039797745a3cb1"
+    },
+    "land-policy.md": {
+      "outputSha256": "acc4d6c8a48bdfdc554b1d67fc69fffa3f9720c1a60f54e7f05e7a440379cdfd"
+    },
+    "managed-tool-binaries.md": {
+      "outputSha256": "d4e007d3d9632fca927ae66e08b5a42ecdacbc1ac7f4b611da26cc090b4dc9fe"
+    },
+    "mcp-redirect-truthful-routing.md": {
+      "outputSha256": "12588246d29290cbcf0f9810caea10dc5a1d6d799e45a1c2a474dcc4018e4208"
+    },
+    "mcp-surface-budget.md": {
+      "outputSha256": "8cb3bbec363306d4f205060a16d4aeb0d2a26c94cf4a0fa1759017c8f6b38493"
+    },
+    "model-effort-allocation.md": {
+      "outputSha256": "fdd7c4caef07c4807717d214af30f014195ae0831ddefc7cf427b783b9bdb0d7"
+    },
+    "no-absence-guards-for-removals.md": {
+      "outputSha256": "444ff12d38596ad4bb8afd78275b663731b580fad0d3ac9043d78a79df508770"
+    },
+    "no-timeout-as-fix.md": {
+      "outputSha256": "5fb97338d75a366c9bad24c87ca3e585c2c5566db2c2f420e761410bbebdf03f"
+    },
+    "non-frontier-boundaries.md": {
+      "outputSha256": "1937d168990a615cc1609afaa2aa8b964655be7718abbdc5622db042c0e0ab3c"
+    },
+    "ollama-model-roster.md": {
+      "outputSha256": "06497651019f2d8cdab3caaeec1bfbb07a7cf23a2f731795d33c7d1af5b9041e"
+    },
+    "open-source-first.md": {
+      "outputSha256": "a52fc551f5869a0c0f7edfaf69b49730432a2a27066ef36f59a7f5c5d5ca5395"
+    },
+    "package-conventions.md": {
+      "outputSha256": "9d64961c85f28652c766ad1b3a96b9a81449d7b0f5f6c415283b0c4b3b97d313"
+    },
+    "parallel-orchestration-quota.md": {
+      "outputSha256": "902e0ff67478a62c710d072b725ea431d1217d48c8bb36b76229eb49e93d61c0"
+    },
+    "pre-implementation.md": {
+      "outputSha256": "0d8992d401d0e5922294e9ea021d83105f12d49342048e8485d1c213f1eb5c9d"
+    },
+    "promotion-gate-rows.md": {
+      "outputSha256": "2dc94fbeda1b985e16a8433a868d4fb084415dfa15e602e9a14fabc36c66ed14"
+    },
+    "public-package-safety.md": {
+      "outputSha256": "8976c9c0907cfee75dd8affb529ac63b8c8c95a76eb3a8ef47fd6a62aeea6893"
+    },
+    "repo-restrictions.md": {
+      "outputSha256": "38631f2de8eef40e05b9afe62a932b90e61ac8819f98f3a6a577ce3dbeb73cf7"
+    },
+    "review-methodology-sota.md": {
+      "outputSha256": "1a62803416b0a4d43c3c66c1caf60c8b67572f93842977a0744bd962bdd739f1"
+    },
+    "secrets-environment-standard.md": {
+      "outputSha256": "630752923d07c400fe91be3822450aa254d325e43850effaac6fdf13224a474e"
+    },
+    "subprocess-readiness-deadline.md": {
+      "outputSha256": "0ea06d800383fda88e82867155629a79d5aa10cd266bff240422749edde7a520"
+    },
+    "subprocess-test-admission.md": {
+      "outputSha256": "de82788a0624388276d331d4e5663702d2e84ba2c00d1ba8458a8f7fca252c9d"
+    },
+    "supported-agent-clis.md": {
+      "outputSha256": "cbe4a197ee91535b81de2f574d862d66a955c15f4f6bd011db9932b2e0c036f2"
+    },
+    "test-scan-perf.md": {
+      "outputSha256": "0d7208a7085894cfec1be673623b4f69810e2401155a059a88b58fced366001a"
+    },
+    "ts-coding-conventions.md": {
+      "outputSha256": "40d4469faf83e2be2d4958b33226c59d1e087501390c10a8969a96b67614c145"
+    },
+    "tsconfig-lanes.md": {
+      "outputSha256": "c15191e5bcfa94eacfa56ee29cb97ba18527fd0accacb69a61172efb06677dd5"
+    },
+    "typescript-version.md": {
+      "outputSha256": "ac496627d321adb08b38e981f9f40f52d901ee2a4e12c494939c1040895e99aa"
+    },
+    "workflow-skills-routing.md": {
+      "outputSha256": "96ddb251348f246410305a684f2dc826c17f1c2759ade097d3446a3a63b78627"
+    },
+    "workflow-state-in-wp.md": {
+      "outputSha256": "0105a69936b86daa556c6277f4a08da61261f72f951f06db49a8e5abb67a166c"
+    },
+    "wp-check-failure-triage.md": {
+      "outputSha256": "0952ac1515be61faeef46d3749208f82efd9c69846d5aada505fd79cdc01e704"
+    }
+  }
+}
