@@ -685,7 +685,11 @@ runs:
           printf '%s' "${WP_ENTITLEMENT}" | "${wp_bin}" auth import --stdin > "${capture}" 2>&1 || sign_in_status=$?
         else
           echo "setup-wp: signing wp in with this job's GitHub OIDC token"
-          "${wp_bin}" auth ci > "${capture}" 2>&1 || sign_in_status=$?
+          oidc_request_url="${ACTIONS_ID_TOKEN_REQUEST_URL:-}"
+          if [[ "${GITHUB_SERVER_URL:-}" == "http://forgejo-http.forgejo.svc:3000" && "${oidc_request_url}" == https://forgejo.jaguar-ling.ts.net/* ]]; then
+            oidc_request_url="http://forgejo-http.forgejo.svc:3000${oidc_request_url#https://forgejo.jaguar-ling.ts.net}"
+          fi
+          ACTIONS_ID_TOKEN_REQUEST_URL="${oidc_request_url}" "${wp_bin}" auth ci > "${capture}" 2>&1 || sign_in_status=$?
         fi
 
         found_entitlements=()

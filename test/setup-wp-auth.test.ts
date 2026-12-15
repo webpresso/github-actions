@@ -90,6 +90,7 @@ const STUB_WP = [
   "}",
   'case "$1 $2" in',
   '  "auth ci")',
+  '    printf "%s\\n" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" >> "${WP_STUB_DIR}/oidc_url"',
   '    [[ -n "${WP_STUB_FAIL:-}" ]] && { echo "exchange refused" >&2; exit 3; }',
   '    write_entitlement "${WP_STUB_JWT}"',
   '    echo "signed in for CI with ${WP_STUB_JWT}"',
@@ -136,6 +137,8 @@ type SignInOptions = {
   readonly skipTarget?: boolean;
   /** Override HOME in the step env. */
   readonly homeDir?: string;
+  /** Additional env overrides (e.g. GITHUB_SERVER_URL, ACTIONS_ID_TOKEN_REQUEST_URL). */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 };
 
 function runSignIn(options: SignInOptions) {
@@ -197,6 +200,9 @@ function runSignIn(options: SignInOptions) {
   }
   if (options.skipTarget === true) env["WP_STUB_SKIP_TARGET"] = "1";
   if (options.homeDir !== undefined) env["HOME"] = options.homeDir;
+  if (options.extraEnv !== undefined) {
+    Object.assign(env, options.extraEnv);
+  }
   if (options.presetHome !== undefined) {
     env["WEBPRESSO_HOME"] =
       typeof options.presetHome === "function"
@@ -209,7 +215,7 @@ function runSignIn(options: SignInOptions) {
     const path = join(stubDir, name);
     return existsSync(path) ? readFileSync(path, "utf8") : "";
   };
-  return {
+    return {
     result,
     dir,
     runnerTemp,
@@ -219,6 +225,7 @@ function runSignIn(options: SignInOptions) {
     githubEnv: readFileSync(githubEnv, "utf8"),
     argv: read("argv").split("\n").filter(Boolean),
     homes: read("home").split("\n").filter(Boolean),
+    oidcUrls: read("oidc_url").split("\n").filter(Boolean),
     stdin: read("stdin"),
   };
 }
@@ -630,5 +637,32 @@ describe("setup-wp sign-in behaviour", () => {
     });
     expect(badRun.result.status, badRun.output).toBe(21);
     expect(badRun.argv).toStrictEqual([]);
+  });
+
+  it("(r) rewrites Forgejo ACTIONS_ID_TOKEN_REQUEST_URL inside cluster-10409 runners and preserves GitHub URLs", () => {
+    const forgejoRun = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      extraEnv: {
+        GITHUB_SERVER_URL: "http://forgejo-http.forgejo.svc:3000",
+        ACTIONS_ID_TOKEN_REQUEST_URL:
+          "https://forgejo.jaguar-ling.ts.net/api/actions/oidc/token?run_id=1",
+      },
+    });
+    expect(forgejoRun.result.status, forgejoRun.output).toBe(0);
+    expect(forgejoRun.oidcUrls).toStrictEqual([
+      "http://forgejo-http.forgejo.svc:3000/api/actions/oidc/token?run_id=1",
+    ]);
+
+    const githubRun = runSignIn({
+      version: "0.0.27",
+      idToken: true,
+      extraEnv: {
+        GITHUB_SERVER_URL: "https://github.com",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/request",
+      },
+    });
+    expect(githubRun.result.status, githubRun.output).toBe(0);
+    expect(githubRun.oidcUrls).toStrictEqual(["https://token.actions.example/request"]);
   });
 });
