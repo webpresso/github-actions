@@ -12,7 +12,7 @@ import {
 } from "./helpers.ts";
 
 const SETUP_WP_ACTION_BEHAVIOR_SHA256 =
-  "14da1f3a2e79de9469a31fdc745acfca7b328294e1197695e1bc7416e19e019a";
+  "6e0dbbe38f254439e2b4aad8be91b60118f305040a8469f75d3ff40ee4d31497";
 const ACTION_BEHAVIOR_SHA256 = "a2395e72cda839122050d84cda42acaf4cc031d6c28207e8458b38d378431bdf";
 
 const readme = readRepoFile(README_PATH);
