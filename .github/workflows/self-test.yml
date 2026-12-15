@@ -561,7 +561,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: webpresso/github-actions/.github/actions/setup-wp@5156d9e646c18a13f2d76360680479dbc73843ae
+      - uses: webpresso/github-actions/.github/actions/setup-wp@c48e281ed82513991eee942a491e07154d544517
         with:
           version: "0.0.27"
           auth: none
