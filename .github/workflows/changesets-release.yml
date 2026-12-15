@@ -1,5 +1,8 @@
 name: Reusable Changesets release prep
 
+# Forgejo v15 expandReusableWorkflow only propagates top-level enable-openid-connect into expanded jobs.
+enable-openid-connect: true
+
 on:
   workflow_call:
     inputs:
@@ -118,7 +121,6 @@ env:
 jobs:
   release:
     runs-on: ${{ inputs.runner }}
-    enable-openid-connect: true
     timeout-minutes: ${{ inputs.job_timeout_minutes }}
     permissions:
       contents: write

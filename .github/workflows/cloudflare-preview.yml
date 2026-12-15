@@ -1,5 +1,8 @@
 name: Reusable Cloudflare preview deploy
 
+# Forgejo v15 expandReusableWorkflow only propagates top-level enable-openid-connect into expanded jobs.
+enable-openid-connect: true
+
 on:
   workflow_call:
     inputs:
@@ -126,7 +129,6 @@ env:
 jobs:
   preview:
     runs-on: ${{ inputs.runner }}
-    enable-openid-connect: true
     environment: ${{ inputs.github_environment }}
     permissions:
       contents: read
