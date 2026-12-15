@@ -302,8 +302,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/x64/bin/wp"
-          legacy="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/x64/wp"
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
+          legacy="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/wp"
           mkdir -p "$(dirname "${expected}")"
           printf '#!/bin/sh\nprintf "WP_PARTIAL_CACHE_POISON\\n" >&2\nexit 42\n' > "${expected}"
           printf '#!/bin/sh\nprintf "WP_PARTIAL_CACHE_POISON\\n" >&2\nexit 42\n' > "${legacy}"
@@ -329,7 +334,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cache_root="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/x64"
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          cache_root="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}"
           expected="${cache_root}/bin/wp"
           if [[ ! -x "${expected}" ]]; then
             echo "::error::setup-wp did not safely reseed ${expected}"
@@ -402,9 +412,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
           mkdir -p "${RUNNER_TOOL_CACHE}"
           tar -xzf "${RUNNER_TEMP}/setup-wp-seed/setup-wp-cache.tgz" -C "${RUNNER_TOOL_CACHE}"
-          test -x "${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/x64/bin/wp"
+          test -x "${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
 
       - uses: ./.github/actions/setup-wp
         with:
@@ -416,7 +431,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/x64/bin/wp"
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
           if [[ "${WP_INSTALL_DIR}" != "$(dirname "${expected}")" ]]; then
             echo "::error::setup-wp did not publish the cache install directory"
             exit 1
@@ -463,6 +483,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # Forgejo runners export GITHUB_API_URL=http://forgejo-http.forgejo.svc:3000/api/v1,
+      # which lacks GitHub's /commits/<ref>/check-runs endpoint; query GitHub's
+      # public API directly where forgejo-ci-bridge reports Check Runs.
+      - name: Configure check-runs API endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
+            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
+          fi
+
       # `contract-tests` is completed and green by the time this job starts, so
       # the wait must observe a real success and return promptly.
       - uses: ./.github/actions/wait-for-checks
@@ -470,6 +501,7 @@ jobs:
           contexts: contract-tests
           timeout-seconds: 120
           poll-interval-seconds: 5
+          token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
 
   # The three reusable workflows reference this composite by its REMOTE
   # `owner/repo/path@sha` form, because a relative `uses:` inside a reusable
@@ -491,11 +523,20 @@ jobs:
       contents: read
       checks: read
     steps:
+      - name: Configure check-runs API endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
+            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
+          fi
+
       - uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           contexts: contract-tests
           timeout-seconds: 120
           poll-interval-seconds: 5
+          token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
 
   wait-for-checks-bounded-failure:
     runs-on: ubuntu-latest
@@ -507,6 +548,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Configure check-runs API endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
+            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
+          fi
 
       - name: Record start time
         shell: bash
@@ -521,6 +570,7 @@ jobs:
           contexts: this-context-does-not-exist
           timeout-seconds: 30
           poll-interval-seconds: 5
+          token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
 
       - name: Assert the wait failed inside its bound and said why
         id: assert
@@ -741,7 +791,14 @@ jobs:
           done
           port="$(cat "${stub_port}")"
           test -n "${port}"
-          echo "127.0.0.1 ci-cache.ci-cache.svc" | sudo tee -a /etc/hosts >/dev/null
+          if [[ -w /etc/hosts ]]; then
+            echo "127.0.0.1 ci-cache.ci-cache.svc" >> /etc/hosts
+          elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            echo "127.0.0.1 ci-cache.ci-cache.svc" | sudo tee -a /etc/hosts >/dev/null
+          else
+            echo "::error::Cannot map ci-cache.ci-cache.svc to 127.0.0.1 (/etc/hosts not writable and sudo -n unavailable)"
+            exit 1
+          fi
           curl --fail --silent --show-error "http://ci-cache.ci-cache.svc:${port}/-/ready?route=npm" >/dev/null
           {
             echo "WP_CI_CACHE=http://ci-cache.ci-cache.svc:${port}"
@@ -775,8 +832,8 @@ jobs:
           grep -Eq "/npm/(ms|bun/)" "${RUNNER_TEMP}/stub-registry.log"
           echo "Verified CI cache fallback succeeded after stub registry 503"
 
-  update-v1-tag:
-    name: Update v1 floating major tag
+  update-v2-tag:
+    name: Update v2 floating major tag
     needs:
       - contract-tests
       - setup-vp-fallback
@@ -802,7 +859,7 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      - name: Advance floating v1 tag to green main commit
+      - name: Advance floating v2 tag to green main commit
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -816,30 +873,46 @@ jobs:
 
           target_sha="$(git rev-parse --verify "${TARGET_SHA}^{commit}")"
           if ! git merge-base --is-ancestor "${target_sha}" "refs/remotes/origin/main"; then
-            echo "::error::Target commit ${target_sha} is not reachable from origin/main; refusing to move v1."
+            echo "::error::Target commit ${target_sha} is not reachable from origin/main; refusing to move v2."
             exit 1
           fi
 
-          if git rev-parse --verify "refs/tags/v1^{commit}" >/dev/null 2>&1; then
-            current_v1_sha="$(git rev-parse --verify "refs/tags/v1^{commit}")"
-            if [[ "${current_v1_sha}" == "${target_sha}" ]]; then
-              echo "Tag v1 already points to ${target_sha}."
+          tag_exists="false"
+          if git rev-parse --verify "refs/tags/v2^{commit}" >/dev/null 2>&1; then
+            tag_exists="true"
+            current_v2_sha="$(git rev-parse --verify "refs/tags/v2^{commit}")"
+            if [[ "${current_v2_sha}" == "${target_sha}" ]]; then
+              echo "Tag v2 already points to ${target_sha}."
               exit 0
             fi
-            if ! git merge-base --is-ancestor "${current_v1_sha}" "${target_sha}"; then
-              echo "::error::Current v1 commit ${current_v1_sha} is not an ancestor of ${target_sha}; refusing non-fast-forward update."
+            if ! git merge-base --is-ancestor "${current_v2_sha}" "${target_sha}"; then
+              echo "::error::Current v2 commit ${current_v2_sha} is not an ancestor of ${target_sha}; refusing non-fast-forward update."
               exit 1
             fi
           fi
 
           api_base="${GITHUB_API_URL:-https://api.github.com}"
-          if git rev-parse --verify "refs/tags/v1^{commit}" >/dev/null 2>&1; then
+          api_base="${api_base%/}"
+          if [[ "${api_base}" == */api/v1 ]]; then
+            if [[ "${tag_exists}" == "true" ]]; then
+              curl -fsSL \
+                -X DELETE \
+                -H "Authorization: token ${GH_TOKEN}" \
+                "${api_base}/repos/${GITHUB_REPOSITORY}/tags/v2" >/dev/null || true
+            fi
+            curl -fsSL \
+              -X POST \
+              -H "Content-Type: application/json" \
+              -H "Authorization: token ${GH_TOKEN}" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/tags" \
+              -d "{\"tag_name\":\"v2\",\"target\":\"${target_sha}\"}" >/dev/null
+          elif [[ "${tag_exists}" == "true" ]]; then
             curl -fsSL \
               -X PATCH \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
-              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs/tags/v1" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs/tags/v2" \
               -d "{\"sha\":\"${target_sha}\",\"force\":true}" >/dev/null
           else
             curl -fsSL \
@@ -848,7 +921,7 @@ jobs:
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs" \
-              -d "{\"ref\":\"refs/tags/v1\",\"sha\":\"${target_sha}\"}" >/dev/null
+              -d "{\"ref\":\"refs/tags/v2\",\"sha\":\"${target_sha}\"}" >/dev/null
           fi
 
-          echo "Updated refs/tags/v1 -> ${target_sha}"
+          echo "Updated refs/tags/v2 -> ${target_sha}"

@@ -110,7 +110,7 @@ describe("bun-install CI cache fallback contract", () => {
         'if [[ "${BUN_CONFIG_REGISTRY:-}" == "https://registry.npmjs.org/" ]]; then',
         "  exit 0",
         "fi",
-        "echo \"stub registry unavailable\" >&2",
+        'echo "stub registry unavailable" >&2',
         "exit 7",
         "",
       ].join("\n"),

@@ -1789,15 +1789,24 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       const dir = makeTempDir(`gha-stub-${tool}-`);
       const binDir = join(dir, "bin");
       execFileSync("mkdir", ["-p", binDir]);
-      writeFileSync(join(binDir, tool), `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`, {
-        mode: 0o755,
-      });
+      writeFileSync(
+        join(binDir, tool),
+        `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`,
+        {
+          mode: 0o755,
+        },
+      );
       return binDir;
     };
 
     const runResolve = (
       stepId: string,
-      options: { stubBin: string; env: Record<string, string>; firstOnPath?: boolean; cwd?: string },
+      options: {
+        stubBin: string;
+        env: Record<string, string>;
+        firstOnPath?: boolean;
+        cwd?: string;
+      },
     ) => {
       const step = steps.find((candidate) => candidate["id"] === stepId);
       expect(step, stepId).toBeDefined();
@@ -1892,9 +1901,13 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       const dir = makeTempDir("gha-stub-vp-");
       const binDir = join(dir, "bin");
       execFileSync("mkdir", ["-p", binDir]);
-      writeFileSync(join(binDir, "vp"), `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`, {
-        mode: 0o755,
-      });
+      writeFileSync(
+        join(binDir, "vp"),
+        `#!/usr/bin/env bash\nprintf '%s\\n' "${versionOutput}"\n`,
+        {
+          mode: 0o755,
+        },
+      );
       return binDir;
     };
 
@@ -2037,28 +2050,29 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     });
   });
 
-  it("maintains the v1 floating major tag safely via update-major-tag.yml and self-test.yml", () => {
+  it("maintains the v1 and v2 floating major tags safely via update-major-tag.yml and self-test.yml", () => {
     const updateWorkflow = loadYaml(WORKFLOW_UPDATE_MAJOR_TAG);
     const on = onSection(updateWorkflow);
     expect(on["workflow_run"]).toBeUndefined();
-    expect(dig(on, "push", "tags")).toStrictEqual(["v1.*.*"]);
+    expect(dig(on, "push", "tags")).toStrictEqual(["v1.*.*", "v2.*.*"]);
     expect(on["workflow_dispatch"]).toBeDefined();
     expect(dig(updateWorkflow, "permissions")).toStrictEqual({ contents: "read" });
 
-    const job = dig(updateWorkflow, "jobs", "update-v1-tag");
+    const job = dig(updateWorkflow, "jobs", "update-major-tag");
     expect(dig(job, "permissions")).toStrictEqual({ contents: "write" });
     const updateRun = stepsOf(job)
       .map((s) => s["run"])
       .filter((r): r is string => typeof r === "string")
       .join("\n");
     expect(updateRun).toInclude("git merge-base --is-ancestor");
-    expect(updateRun).toInclude("refs/tags/v1");
+    expect(updateRun).toInclude("refs/tags/${major_tag}");
+    expect(updateRun).toInclude("/api/v1");
 
     const selfTest = loadYaml(WORKFLOW_SELF_TEST);
     const selfTestJobs = asRecord(dig(selfTest, "jobs"), "self-test jobs");
-    const gateJobs = Object.keys(selfTestJobs).filter((name) => name !== "update-v1-tag");
-    const postGreen = selfTestJobs["update-v1-tag"];
-    expect(postGreen, "self-test.yml update-v1-tag job").toBeDefined();
+    const gateJobs = Object.keys(selfTestJobs).filter((name) => name !== "update-v2-tag");
+    const postGreen = selfTestJobs["update-v2-tag"];
+    expect(postGreen, "self-test.yml update-v2-tag job").toBeDefined();
     expect(dig(postGreen, "needs")).toStrictEqual(gateJobs);
     expect(dig(postGreen, "if")).toBe(
       "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
@@ -2069,6 +2083,7 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       .filter((r): r is string => typeof r === "string")
       .join("\n");
     expect(postGreenRun).toInclude("git merge-base --is-ancestor");
-    expect(postGreenRun).toInclude("refs/tags/v1");
+    expect(postGreenRun).toInclude("refs/tags/v2");
+    expect(postGreenRun).toInclude("/api/v1");
   });
 });
