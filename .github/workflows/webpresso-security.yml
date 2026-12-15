@@ -1,5 +1,8 @@
 name: Reusable Webpresso security
 
+# Forgejo v15 expandReusableWorkflow only propagates top-level enable-openid-connect into expanded jobs.
+enable-openid-connect: true
+
 on:
   workflow_call:
     inputs:
@@ -93,7 +96,6 @@ jobs:
     # the caller's commands still run only after both scanners passed.
     if: ${{ !cancelled() }}
     runs-on: ${{ inputs.runner }}
-    enable-openid-connect: true
     timeout-minutes: 25
     permissions:
       contents: read
