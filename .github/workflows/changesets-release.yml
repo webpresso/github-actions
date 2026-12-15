@@ -118,6 +118,7 @@ env:
 jobs:
   release:
     runs-on: ${{ inputs.runner }}
+    enable-openid-connect: true
     timeout-minutes: ${{ inputs.job_timeout_minutes }}
     permissions:
       contents: write
@@ -561,7 +562,7 @@ jobs:
       # (0.0.24 at the pinned setup-wp) the sign-in step does nothing; at or
       # above it, it signs wp in for this job with the job's OIDC token, or
       # with the break-glass entitlement when the caller passed one.
-      - uses: webpresso/github-actions/.github/actions/setup-wp@5156d9e646c18a13f2d76360680479dbc73843ae
+      - uses: webpresso/github-actions/.github/actions/setup-wp@c48e281ed82513991eee942a491e07154d544517
         with:
           version: ${{ inputs.wp_version }}
           auth: ${{ inputs.wp_auth }}
