@@ -69,6 +69,266 @@ jobs:
             console.log(`All 5 workflow wp_version defaults match ${expected}`);
           '
 
+      - name: Verify cloudflare-production skip_wp_setup break-glass contract
+        run: |
+          bun - <<'TS'
+          import { execFileSync } from "node:child_process";
+          import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+
+          const expr = (inner: string) => "$" + "{{ " + inner + " }}";
+          const doc = Bun.YAML.parse(readFileSync(".github/workflows/cloudflare-production.yml", "utf8")) as any;
+          const inputs = doc?.on?.workflow_call?.inputs;
+          const skipInput = inputs?.skip_wp_setup;
+          if (!skipInput || skipInput.type !== "boolean" || skipInput.required !== false || skipInput.default !== false) {
+            throw new Error(`skip_wp_setup input contract invalid: ${JSON.stringify(skipInput)}`);
+          }
+          if (typeof skipInput.description !== "string" || skipInput.description.length === 0) {
+            throw new Error("skip_wp_setup input must have a non-empty description");
+          }
+
+          const steps = doc?.jobs?.production?.steps ?? [];
+          const setupWpStep = steps.find(
+            (s: any) => typeof s?.uses === "string" && s.uses.includes("/setup-wp@"),
+          );
+          if (!setupWpStep) {
+            throw new Error("setup-wp step not found in cloudflare-production.yml");
+          }
+          if (setupWpStep.if !== expr("!inputs.skip_wp_setup")) {
+            throw new Error(`setup-wp step must be guarded by '!inputs.skip_wp_setup', got: ${String(setupWpStep.if)}`);
+          }
+
+          const rollbackInput = inputs?.rollback_command;
+          if (!rollbackInput || rollbackInput.default !== "" || rollbackInput.type !== "string") {
+            throw new Error(`rollback_command input contract changed: ${JSON.stringify(rollbackInput)}`);
+          }
+          const deployOutput = doc?.on?.workflow_call?.outputs?.deploy_outputs;
+          if (deployOutput?.value !== expr("jobs.production.outputs.deploy_outputs")) {
+            throw new Error(`workflow_call.outputs.deploy_outputs invalid: ${JSON.stringify(deployOutput)}`);
+          }
+          if (doc?.jobs?.production?.outputs?.deploy_outputs !== expr("steps.deploy.outputs.deploy_outputs")) {
+            throw new Error("jobs.production.outputs.deploy_outputs invalid");
+          }
+
+          const secretConfigStep = steps.find((s: any) => s?.id === "secret_config");
+          const deployStep = steps.find((s: any) => s?.id === "deploy");
+          const rollbackStep = steps.find((s: any) => s?.id === "rollback");
+          if (!secretConfigStep || !deployStep || !rollbackStep) {
+            throw new Error("secret_config, deploy, and rollback steps must exist");
+          }
+          if (
+            !String(rollbackStep.if ?? "").includes("inputs.rollback_command != ''") ||
+            rollbackStep?.env?.RELEASE_ID !== expr("steps.deploy.outputs.release_id")
+          ) {
+            throw new Error("rollback step contract changed");
+          }
+
+          const dir = mkdtempSync(join(tmpdir(), "cf-prod-skip-wp-"));
+          try {
+            const repoDir = join(dir, "repo");
+            const binDir = join(dir, "bin");
+            const outFile = join(dir, "github-output");
+            const logFile = join(dir, "calls.log");
+            mkdirSync(join(repoDir, ".webpresso"), { recursive: true });
+            mkdirSync(binDir, { recursive: true });
+            writeFileSync(
+              join(repoDir, ".webpresso", "secrets.config.json"),
+              JSON.stringify({
+                schemaVersion: 1,
+                providers: { doppler_main: { type: "doppler", project: "webpresso-api" } },
+                profiles: { prd: { provider: "doppler_main", environment: "prd" } },
+                sinks: { "deploy-wrangler": { allowedOps: ["run"] } },
+              }),
+            );
+            writeFileSync(outFile, "");
+            writeFileSync(
+              join(binDir, "doppler"),
+              [
+                "#!/usr/bin/env bash",
+                `printf 'doppler:%s\\n' "$*" >> "${logFile}"`,
+                'if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "download" ]; then',
+                '  if [ "${DOPPLER_DOWNLOAD_FAIL:-}" = "1" ]; then echo "download failed" >&2; exit 1; fi',
+                "  cat <<'JSON'",
+                JSON.stringify({ API_KEY: "secret-alpha", MULTILINE: "line-one\nline-two", EMPTY: "" }),
+                "JSON",
+                "  exit 0",
+                "fi",
+                'while [ "$#" -gt 0 ]; do',
+                '  if [ "$1" = "--" ]; then shift; exec "$@"; fi',
+                "  shift",
+                "done",
+              ].join("\n") + "\n",
+              { mode: 0o755 },
+            );
+            writeFileSync(
+              join(binDir, "wp"),
+              `#!/usr/bin/env bash\nprintf 'wp:%s\\n' "$*" >> "${logFile}"\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\n`,
+              { mode: 0o755 },
+            );
+
+            execFileSync("bash", ["-c", String(secretConfigStep.run)], {
+              cwd: repoDir,
+              env: {
+                ...process.env,
+                SECRET_PROFILE: "prd",
+                SECRET_SINK: "deploy-wrangler",
+                GITHUB_OUTPUT: outFile,
+              },
+            });
+            const secretOutputs = Object.fromEntries(
+              readFileSync(outFile, "utf8")
+                .trim()
+                .split("\n")
+                .map((l) => l.split("=")),
+            );
+            if (secretOutputs.doppler_project !== "webpresso-api" || secretOutputs.doppler_config !== "prd") {
+              throw new Error(`secret_config outputs unexpected: ${JSON.stringify(secretOutputs)}`);
+            }
+
+            writeFileSync(logFile, "");
+            const deployStdout = execFileSync("bash", ["-c", String(deployStep.run)], {
+              encoding: "utf8",
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "true",
+                DEPLOY_COMMAND: "echo deployed",
+              },
+            });
+            const rollbackStdout = execFileSync("bash", ["-c", String(rollbackStep.run)], {
+              encoding: "utf8",
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "true",
+                RELEASE_ID: "rel-123",
+                ROLLBACK_COMMAND: "echo rolled-back",
+              },
+            });
+            for (const [label, out, marker] of [
+              ["deploy", deployStdout, "deployed"],
+              ["rollback", rollbackStdout, "rolled-back"],
+            ] as const) {
+              for (const expectedMask of ["::add-mask::secret-alpha", "::add-mask::line-one", "::add-mask::line-two"]) {
+                const maskIdx = out.indexOf(expectedMask);
+                const runIdx = out.indexOf(marker);
+                if (maskIdx === -1 || runIdx === -1 || maskIdx > runIdx) {
+                  throw new Error(`Expected ${expectedMask} before '${marker}' in ${label} stdout:\n${out}`);
+                }
+              }
+              if (out.includes("::add-mask::\n")) {
+                throw new Error(`Unexpected empty ::add-mask:: line in ${label} stdout`);
+              }
+            }
+            const skipLogs = readFileSync(logFile, "utf8").trim().split("\n");
+            if (
+              skipLogs.length !== 4 ||
+              skipLogs[0] !== "doppler:secrets download --no-file --format json --project webpresso-api --config prd" ||
+              !skipLogs[1]?.startsWith("doppler:run --project webpresso-api --config prd --") ||
+              skipLogs[2] !== "doppler:secrets download --no-file --format json --project webpresso-api --config prd" ||
+              !skipLogs[3]?.startsWith("doppler:run --project webpresso-api --config prd --")
+            ) {
+              throw new Error(`Expected doppler secrets download + doppler run for deploy and rollback when skip_wp_setup=true, got: ${JSON.stringify(skipLogs)}`);
+            }
+
+            // Download failure must fail closed and never invoke doppler run
+            for (const [label, stepRun, extraEnv] of [
+              ["deploy", String(deployStep.run), { DEPLOY_COMMAND: "echo should-not-run" }],
+              ["rollback", String(rollbackStep.run), { RELEASE_ID: "rel-123", ROLLBACK_COMMAND: "echo should-not-run" }],
+            ] as const) {
+              writeFileSync(logFile, "");
+              let dlFailed = false;
+              try {
+                execFileSync("bash", ["-c", stepRun], {
+                  env: {
+                    PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                    DOPPLER_TOKEN: "dp.st.test",
+                    DOPPLER_PROJECT: secretOutputs.doppler_project,
+                    DOPPLER_CONFIG: secretOutputs.doppler_config,
+                    SECRET_MANAGER: secretOutputs.manager,
+                    SECRET_SINK: "deploy-wrangler",
+                    SECRET_PROFILE: "prd",
+                    SKIP_WP_SETUP: "true",
+                    DOPPLER_DOWNLOAD_FAIL: "1",
+                    ...extraEnv,
+                  },
+                  stdio: "pipe",
+                });
+              } catch {
+                dlFailed = true;
+              }
+              if (!dlFailed) {
+                throw new Error(`Expected ${label} to fail closed when doppler secrets download fails`);
+              }
+              const failLogs = readFileSync(logFile, "utf8").trim();
+              if (failLogs.includes("doppler:run")) {
+                throw new Error(`${label} invoked doppler run after doppler secrets download failure`);
+              }
+            }
+
+            writeFileSync(logFile, "");
+            execFileSync("bash", ["-c", String(deployStep.run)], {
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "false",
+                DEPLOY_COMMAND: "echo deployed",
+              },
+            });
+            const defaultLogs = readFileSync(logFile, "utf8").trim().split("\n");
+            if (defaultLogs.length !== 1 || !defaultLogs[0]?.startsWith("wp:secrets run --sink deploy-wrangler --profile prd --")) {
+              throw new Error(`Expected wp secrets run when skip_wp_setup=false, got: ${JSON.stringify(defaultLogs)}`);
+            }
+
+            for (const badEnv of [
+              { SECRET_MANAGER: "infisical", DOPPLER_PROJECT: "webpresso-api", DOPPLER_CONFIG: "prd" },
+              { SECRET_MANAGER: "doppler", DOPPLER_PROJECT: "", DOPPLER_CONFIG: "prd" },
+              { SECRET_MANAGER: "doppler", DOPPLER_PROJECT: "webpresso-api", DOPPLER_CONFIG: "" },
+            ]) {
+              let failed = false;
+              try {
+                execFileSync("bash", ["-c", String(deployStep.run)], {
+                  env: {
+                    PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                    DOPPLER_TOKEN: "dp.st.test",
+                    SECRET_SINK: "deploy-wrangler",
+                    SECRET_PROFILE: "prd",
+                    SKIP_WP_SETUP: "true",
+                    DEPLOY_COMMAND: "echo should-not-run",
+                    ...badEnv,
+                  },
+                  stdio: "pipe",
+                });
+              } catch {
+                failed = true;
+              }
+              if (!failed) {
+                throw new Error(`Expected fail-closed for ${JSON.stringify(badEnv)}`);
+              }
+            }
+
+            console.log("Verified cloudflare-production skip_wp_setup break-glass contract");
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+          TS
+
       # Static workflow security analysis (artipacked, excessive-permissions,
       # template-injection, ref-version-mismatch, unpinned-uses). Runs the
       # pinned SHA-256 release binary directly without requiring Docker.
