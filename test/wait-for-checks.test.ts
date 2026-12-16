@@ -557,6 +557,7 @@ describe("wait-for-checks action shape", () => {
     expect(dig(action, "inputs", "poll-interval-seconds", "default")).toBe("20");
     expect(dig(action, "inputs", "token", "default")).toBe("${{ github.token }}");
     expect(dig(action, "inputs", "workflow", "default")).toBe("");
+    expect(dig(action, "inputs", "api-url", "default")).toBe("");
     expect(dig(action, "outputs", "states", "value")).toBe("${{ steps.wait.outputs.states }}");
     expect(actionSteps[0]?.["id"], "the states output must be wired to a real step id").toBe(
       "wait",
@@ -573,6 +574,7 @@ describe("wait-for-checks action shape", () => {
       "WAIT_POLL_INTERVAL_SECONDS",
       "WAIT_TOKEN",
       "WAIT_WORKFLOW",
+      "WAIT_API_URL",
     ]) {
       expect(env).toContain(name);
     }

@@ -53,6 +53,12 @@ inputs:
       are reported as an error rather than guessed at.
     required: false
     default: ""
+  api-url:
+    description: >
+      Optional REST API base URL overriding GITHUB_API_URL (useful on Forgejo
+      runners where GITHUB_API_URL is reserved to Forgejo's /api/v1 endpoint).
+    required: false
+    default: ""
 
 outputs:
   states:
@@ -82,6 +88,7 @@ runs:
         WAIT_POLL_INTERVAL_SECONDS: ${{ inputs.poll-interval-seconds }}
         WAIT_TOKEN: ${{ inputs.token }}
         WAIT_WORKFLOW: ${{ inputs.workflow }}
+        WAIT_API_URL: ${{ inputs.api-url }}
         WAIT_HELPER: ${{ runner.temp }}/webpresso-wait-for-checks.cjs
       run: |
         set -euo pipefail
@@ -102,7 +109,7 @@ runs:
         cat > "${WAIT_HELPER}" <<'NODE'
         const fs = require("node:fs");
 
-        const API_ROOT = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/u, "");
+        const API_ROOT = (process.env.WAIT_API_URL || process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/u, "");
         const REPOSITORY = (process.env.WAIT_REPOSITORY || "").trim();
         const REF = (process.env.WAIT_REF || "").trim();
         const TOKEN = process.env.WAIT_TOKEN || "";
