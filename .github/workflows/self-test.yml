@@ -386,11 +386,37 @@ jobs:
 
           tar -C "${RUNNER_TOOL_CACHE}" -czf "${RUNNER_TEMP}/setup-wp-cache.tgz" "wp/${WP_VERSION}"
 
+      - name: Configure Forgejo artifact shim
+        id: artifact_shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${ACTIONS_RESULTS_URL:-}" == http://forgejo-http.forgejo.svc:3000* ]]; then
+            cat <<'EOF' > "${RUNNER_TEMP}/forgejo-artifact-shim.cjs"
+          'use strict';
+          const resultsOrigin = new URL(process.env.ACTIONS_RESULTS_URL).origin;
+          process.env.GITHUB_SERVER_URL = 'https://github.com';
+          const origParse = JSON.parse;
+          JSON.parse = function (text, reviver) {
+            const val = origParse.call(this, text, reviver);
+            if (val && typeof val === 'object') {
+              for (const k of ['signedUploadUrl', 'signed_upload_url', 'signedUrl', 'signed_url']) {
+                if (typeof val[k] === 'string' && val[k].startsWith('https://forgejo.jaguar-ling.ts.net/')) {
+                  val[k] = resultsOrigin + val[k].slice('https://forgejo.jaguar-ling.ts.net'.length);
+                }
+              }
+            }
+            return val;
+          };
+          EOF
+            echo "node_options=--require=${RUNNER_TEMP}/forgejo-artifact-shim.cjs" >> "${GITHUB_OUTPUT}"
+          else
+            echo "node_options=" >> "${GITHUB_OUTPUT}"
+          fi
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        # Scope GITHUB_SERVER_URL to github.com so @actions/artifact v2 uses
-        # Forgejo 15 native ArtifactService instead of failing isGhes().
         env:
-          GITHUB_SERVER_URL: https://github.com
+          NODE_OPTIONS: ${{ steps.artifact_shim.outputs.node_options }}
         with:
           name: setup-wp-cache
           path: ${{ runner.temp }}/setup-wp-cache.tgz
@@ -412,11 +438,37 @@ jobs:
         shell: bash
         run: echo "RUNNER_TOOL_CACHE=${RUNNER_TEMP}/setup-wp-tool-cache" >> "${GITHUB_ENV}"
 
+      - name: Configure Forgejo artifact shim
+        id: artifact_shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${ACTIONS_RESULTS_URL:-}" == http://forgejo-http.forgejo.svc:3000* ]]; then
+            cat <<'EOF' > "${RUNNER_TEMP}/forgejo-artifact-shim.cjs"
+          'use strict';
+          const resultsOrigin = new URL(process.env.ACTIONS_RESULTS_URL).origin;
+          process.env.GITHUB_SERVER_URL = 'https://github.com';
+          const origParse = JSON.parse;
+          JSON.parse = function (text, reviver) {
+            const val = origParse.call(this, text, reviver);
+            if (val && typeof val === 'object') {
+              for (const k of ['signedUploadUrl', 'signed_upload_url', 'signedUrl', 'signed_url']) {
+                if (typeof val[k] === 'string' && val[k].startsWith('https://forgejo.jaguar-ling.ts.net/')) {
+                  val[k] = resultsOrigin + val[k].slice('https://forgejo.jaguar-ling.ts.net'.length);
+                }
+              }
+            }
+            return val;
+          };
+          EOF
+            echo "node_options=--require=${RUNNER_TEMP}/forgejo-artifact-shim.cjs" >> "${GITHUB_OUTPUT}"
+          else
+            echo "node_options=" >> "${GITHUB_OUTPUT}"
+          fi
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        # Scope GITHUB_SERVER_URL to github.com so @actions/artifact v2 uses
-        # Forgejo 15 native ArtifactService instead of failing isGhes().
         env:
-          GITHUB_SERVER_URL: https://github.com
+          NODE_OPTIONS: ${{ steps.artifact_shim.outputs.node_options }}
         with:
           name: setup-wp-cache
           path: ${{ runner.temp }}/setup-wp-seed
