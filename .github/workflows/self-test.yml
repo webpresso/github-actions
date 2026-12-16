@@ -79,9 +79,6 @@ jobs:
           GH_TOKEN: ${{ !contains(github.api_url, '/api/v1') && github.token || '' }}
         run: |
           set -euo pipefail
-          if [[ -z "${GH_TOKEN:-}" ]]; then
-            unset GH_TOKEN
-          fi
           zizmor_bin=""
           baked_candidates=()
           if command -v zizmor >/dev/null 2>&1; then
@@ -108,7 +105,12 @@ jobs:
             tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
             zizmor_bin="${RUNNER_TEMP}/zizmor"
           fi
-          "${zizmor_bin}" --persona=regular --format=github -- .github
+          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ZIZMOR_GITHUB_TOKEN \
+              "${zizmor_bin}" --offline --persona=regular --format=github -- .github
+          else
+            "${zizmor_bin}" --persona=regular --format=github -- .github
+          fi
 
   # setup-vp falls back to the moving latest release for an unresolved catalog.
   # Capture that value in its own job so the fixed valid routes can prove they
