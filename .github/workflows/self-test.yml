@@ -1068,7 +1068,10 @@ jobs:
             mkdir -p "${cache_dir}"
             touch "${cache_dir}/warm-entry"
           fi
-          echo "WP_CI_BUN_CACHE_DIR=${cache_dir}" >> "${GITHUB_ENV}"
+          {
+            echo "BUN_INSTALL_CACHE_DIR="
+            echo "WP_CI_BUN_CACHE_DIR=${cache_dir}"
+          } >> "${GITHUB_ENV}"
 
       - id: toolchain
         uses: ./.github/actions/setup-webpresso-toolchain
@@ -1159,6 +1162,7 @@ jobs:
           fi
           curl --fail --silent --show-error "http://ci-cache.ci-cache.svc:${port}/-/ready?route=npm" >/dev/null
           {
+            echo "BUN_INSTALL_CACHE_DIR="
             echo "WP_CI_CACHE=http://ci-cache.ci-cache.svc:${port}"
             echo "WP_CI_BUN_CACHE_DIR=${RUNNER_TEMP}/ci-cache-bun-cache"
           } >> "${GITHUB_ENV}"
