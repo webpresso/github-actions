@@ -1913,13 +1913,16 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       return binDir;
     };
 
-    const runResolveVp = (manifestSpec: string, stubBin: string) => {
+    const runResolveVp = (manifestSpec: string, stubBin: string, bunfigToml?: string) => {
       const dir = makeTempDir("gha-resolve-vp-");
       writeFileSync(
         join(dir, "package.json"),
         JSON.stringify({ private: true, devDependencies: { "vite-plus": manifestSpec } }),
         "utf8",
       );
+      if (bunfigToml !== undefined) {
+        writeFileSync(join(dir, "bunfig.toml"), bunfigToml, "utf8");
+      }
       const pathFile = join(dir, "github_path");
       const outFile = join(dir, "github_output");
       writeFileSync(pathFile, "", "utf8");
@@ -1951,6 +1954,17 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     const range = runResolveVp("^0.1.0", makeStubVp("vp v0.1.5"));
     expect(range.githubOutput).toInclude("found=false\n");
     expect(range.githubOutput).toInclude("kind=range\n");
+
+    // Named catalog resolution honors the exact catalog section and leaves missing catalogs unknown.
+    const bunfig = '[catalogs.vp]\nvite-plus = "0.1.1"\n';
+    const namedHit = runResolveVp("catalog:vp", makeStubVp("vp v0.1.1"), bunfig);
+    expect(namedHit.githubOutput).toInclude("found=true\n");
+    expect(namedHit.githubOutput).toInclude("kind=exact\n");
+    expect(namedHit.githubOutput).toInclude("requirement=0.1.1\n");
+
+    const missingCatalog = runResolveVp("catalog:missing", makeStubVp("vp v1.11.0"), bunfig);
+    expect(missingCatalog.githubOutput).toInclude("found=false\n");
+    expect(missingCatalog.githubOutput).toInclude("kind=unknown\n");
 
     const runAssert = (stubBin: string, kind: string, requirement: string): number => {
       try {

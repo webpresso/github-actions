@@ -198,8 +198,28 @@ runs:
               let found = "";
               try {
                 const txt = fs.readFileSync("bunfig.toml", "utf8");
-                const match = txt.match(/vite-plus\s*=\s*"([^"]+)"/u);
-                if (match) found = match[1];
+                const wantSections = name
+                  ? new Set([`catalogs.${name}`, `install.catalogs.${name}`])
+                  : new Set(["catalog", "install.catalog"]);
+                let section = "";
+                for (const rawLine of txt.split(/\r?\n/u)) {
+                  const line = rawLine.trim();
+                  if (!line || line.startsWith("#")) continue;
+                  const secMatch = line.match(/^\[([^\]]+)\]/u);
+                  if (secMatch) {
+                    section = secMatch[1].trim();
+                    continue;
+                  }
+                  if (wantSections.has(section)) {
+                    const kv = line.match(
+                      /^(?:"vite-plus"|'vite-plus'|vite-plus)\s*=\s*["']([^"']+)["']/u,
+                    );
+                    if (kv) {
+                      found = kv[1];
+                      break;
+                    }
+                  }
+                }
               } catch {}
               if (!found) {
                 const cats = pkg.workspaces?.catalogs;
