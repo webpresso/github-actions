@@ -559,13 +559,24 @@ jobs:
       contents: read
       checks: read
     steps:
-      - uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
-        continue-on-error: ${{ contains(github.api_url, '/api/v1') }}
+      - if: ${{ !contains(github.api_url, '/api/v1') }}
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
         with:
           contexts: contract-tests
           timeout-seconds: 120
           poll-interval-seconds: 5
-          token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
+
+      # Forgejo reserves GITHUB_API_URL to /api/v1 (which lacks /check-runs) and requires
+      # literal booleans for continue-on-error; still exercise the remote pin on Forgejo
+      # to prove reachability until the remote pin moves to a commit supporting api-url.
+      - if: ${{ contains(github.api_url, '/api/v1') }}
+        continue-on-error: true
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
+        with:
+          contexts: contract-tests
+          timeout-seconds: 120
+          poll-interval-seconds: 5
+          token: ""
 
   wait-for-checks-bounded-failure:
     runs-on: ubuntu-latest
