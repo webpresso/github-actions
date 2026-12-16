@@ -75,7 +75,13 @@ runs:
         # cache directory itself, and only when the caller has not already
         # chosen one and this runner can actually use ours.
         if [ -z "${BUN_INSTALL_CACHE_DIR:-}" ] && [ -d "${cache_parent}" ] && [ -w "${cache_parent}" ]; then
-          echo "BUN_INSTALL_CACHE_DIR=${cache_dir}" >> "${GITHUB_ENV}"
+          if [[ "${cache_dir}" == *$'\n'* || "${cache_dir}" == *$'\r'* ]]; then
+            echo "::error::refusing to write BUN_INSTALL_CACHE_DIR containing newline to GITHUB_ENV"
+            exit 22
+          fi
+          {
+            printf 'BUN_INSTALL_CACHE_DIR=%s\n' "${cache_dir}"
+          } >> "${GITHUB_ENV}"
           echo "Bun install cache configured at ${cache_dir} (started_empty=${store_started_empty})."
         fi
 
@@ -107,7 +113,13 @@ runs:
           if [ "${version}" = "${requested}" ]; then
             found="true"
             if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
-              printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+              if [[ "${bin_dir}" == *$'\n'* || "${bin_dir}" == *$'\r'* ]]; then
+                echo "::error::refusing to write path containing newline to GITHUB_PATH"
+                exit 22
+              fi
+              {
+                printf '%s\n' "${bin_dir}"
+              } >> "${GITHUB_PATH}"
             fi
             break
           fi
@@ -142,7 +154,13 @@ runs:
           if [ "${version}" = "${requested}" ]; then
             found="true"
             if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
-              printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+              if [[ "${bin_dir}" == *$'\n'* || "${bin_dir}" == *$'\r'* ]]; then
+                echo "::error::refusing to write path containing newline to GITHUB_PATH"
+                exit 22
+              fi
+              {
+                printf '%s\n' "${bin_dir}"
+              } >> "${GITHUB_PATH}"
             fi
             break
           fi
@@ -218,7 +236,13 @@ runs:
           if [ "${kind}" = "exact" ] && [ "${vp_version}" = "${requirement}" ]; then
             found="true"
             if [ "${PATH%%:*}" != "${vp_bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
-              printf '%s\n' "${vp_bin_dir}" >> "${GITHUB_PATH}"
+              if [[ "${vp_bin_dir}" == *$'\n'* || "${vp_bin_dir}" == *$'\r'* ]]; then
+                echo "::error::refusing to write path containing newline to GITHUB_PATH"
+                exit 22
+              fi
+              {
+                printf '%s\n' "${vp_bin_dir}"
+              } >> "${GITHUB_PATH}"
             fi
           fi
         fi
