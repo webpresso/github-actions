@@ -95,7 +95,7 @@ runs:
           aarch64|arm64) arch="arm64" ;;
           *) arch="${arch_raw}" ;;
         esac
-        candidates=("/opt/hostedtoolcache/node/${requested}/${arch}/bin")
+        candidates=("${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node/${requested}/${arch}/bin")
         if command -v node >/dev/null 2>&1; then
           candidates+=("$(dirname "$(command -v node)")")
         fi
@@ -130,7 +130,7 @@ runs:
         set -uo pipefail
         requested="${REQUESTED_BUN_VERSION}"
         found="false"
-        candidates=("/home/runner/.bun/bin")
+        candidates=("${BUN_INSTALL:-/home/runner/.bun}/bin")
         if command -v bun >/dev/null 2>&1; then
           candidates+=("$(dirname "$(command -v bun)")")
         fi

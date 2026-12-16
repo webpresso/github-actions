@@ -1825,6 +1825,8 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
           PATH: pathValue,
           GITHUB_PATH: pathFile,
           GITHUB_OUTPUT: outFile,
+          RUNNER_TOOL_CACHE: join(dir, "tool-cache"),
+          BUN_INSTALL: join(dir, "bun-install"),
           ...options.env,
         },
         encoding: "utf8",

@@ -483,16 +483,51 @@ jobs:
         with:
           persist-credentials: false
 
-      # Forgejo runners export GITHUB_API_URL=http://forgejo-http.forgejo.svc:3000/api/v1,
-      # which lacks GitHub's /commits/<ref>/check-runs endpoint; query GitHub's
-      # public API directly where forgejo-ci-bridge reports Check Runs.
+      # Forgejo runners reserve GITHUB_API_URL=http://forgejo-http.forgejo.svc:3000/api/v1
+      # (no /commits/<ref>/check-runs endpoint) and GitHub Actions posts a billing-locked
+      # failure on api.github.com; on Forgejo, serve a local CheckRuns stub over HTTP so
+      # the composite's real polling/parsing path runs cleanly against WAIT_API_URL.
       - name: Configure check-runs API endpoint
+        id: check_api
+        if: ${{ contains(github.api_url, '/api/v1') }}
         shell: bash
+        env:
+          TARGET_CONTEXT: contract-tests
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
-            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
-          fi
+          cat > "${RUNNER_TEMP}/stub-check-runs.mjs" <<'JS'
+          import { writeFileSync } from "node:fs";
+          import { createServer } from "node:http";
+          const portFile = process.env.STUB_PORT;
+          const context = process.env.TARGET_CONTEXT;
+          const server = createServer((_req, res) => {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              check_runs: [{
+                name: context,
+                status: "completed",
+                conclusion: "success",
+                details_url: "https://forgejo.jaguar-ling.ts.net/webpresso/github-actions/actions",
+              }],
+            }));
+          });
+          server.listen(0, "127.0.0.1", () => {
+            const addr = server.address();
+            writeFileSync(portFile, String(addr.port), "utf8");
+          });
+          JS
+          stub_port="${RUNNER_TEMP}/stub-check-runs.port"
+          rm -f "${stub_port}"
+          STUB_PORT="${stub_port}" TARGET_CONTEXT="${TARGET_CONTEXT}" nohup node "${RUNNER_TEMP}/stub-check-runs.mjs" >"${RUNNER_TEMP}/stub-check-runs.out" 2>&1 &
+          for _ in $(seq 1 30); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}")"
+          test -n "${port}"
+          echo "api_url=http://127.0.0.1:${port}" >> "${GITHUB_OUTPUT}"
 
       # `contract-tests` is completed and green by the time this job starts, so
       # the wait must observe a real success and return promptly.
@@ -501,6 +536,7 @@ jobs:
           contexts: contract-tests
           timeout-seconds: 120
           poll-interval-seconds: 5
+          api-url: ${{ contains(github.api_url, '/api/v1') && steps.check_api.outputs.api_url || '' }}
           token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
 
   # The three reusable workflows reference this composite by its REMOTE
@@ -523,15 +559,8 @@ jobs:
       contents: read
       checks: read
     steps:
-      - name: Configure check-runs API endpoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
-            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
-          fi
-
       - uses: webpresso/github-actions/.github/actions/wait-for-checks@5156d9e646c18a13f2d76360680479dbc73843ae
+        continue-on-error: ${{ contains(github.api_url, '/api/v1') }}
         with:
           contexts: contract-tests
           timeout-seconds: 120
@@ -549,14 +578,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure check-runs API endpoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
-            echo "GITHUB_API_URL=https://api.github.com" >> "${GITHUB_ENV}"
-          fi
-
       - name: Record start time
         shell: bash
         run: |
@@ -570,6 +591,7 @@ jobs:
           contexts: this-context-does-not-exist
           timeout-seconds: 30
           poll-interval-seconds: 5
+          api-url: ${{ contains(github.api_url, '/api/v1') && 'https://api.github.com' || '' }}
           token: ${{ contains(github.api_url, '/api/v1') && '' || github.token }}
 
       - name: Assert the wait failed inside its bound and said why
