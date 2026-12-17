@@ -631,7 +631,8 @@ describe("self-test.yml exercises the action against the live API", () => {
     const steps = localActionSteps("wait-for-checks-bounded-failure");
     expect(steps.length).toBe(1);
     expect(dig(steps[0], "with", "contexts")).toBe("this-context-does-not-exist");
-    expect(dig(steps[0], "with", "timeout-seconds")).toBe(30);
+    expect(dig(steps[0], "with", "timeout-seconds")).toBe(15);
+    expect(dig(steps[0], "with", "poll-interval-seconds")).toBe(5);
     expect(steps[0]?.["continue-on-error"]).toBe(true);
 
     // The assertion step must check the outcome, the elapsed bound, and that
