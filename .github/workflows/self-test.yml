@@ -914,6 +914,63 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bun for Forgejo stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Start Forgejo check-runs stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/stub-api.ts" <<'TS'
+          const portFile = process.env.STUB_PORT;
+          if (!portFile) {
+            throw new Error("STUB_PORT is required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+              const { pathname } = new URL(req.url);
+              if (pathname.endsWith("/check-runs")) {
+                return Response.json({ check_runs: [] });
+              }
+              if (pathname.endsWith("/status")) {
+                return Response.json({ statuses: [] });
+              }
+              if (pathname.endsWith("/runs")) {
+                return Response.json({ workflow_runs: [] });
+              }
+              return new Response("Not Found", { status: 404 });
+            },
+          });
+          await Bun.write(portFile, String(server.port));
+          TS
+          stub_port="${RUNNER_TEMP}/stub-api.port"
+          rm -f "${stub_port}"
+          STUB_PORT="${stub_port}" nohup bun "${RUNNER_TEMP}/stub-api.ts" >"${RUNNER_TEMP}/stub-api.out" 2>&1 &
+          stub_pid=$!
+          for _ in $(seq 1 50); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}" 2>/dev/null || true)"
+          if [[ -z "${port}" ]]; then
+            cat "${RUNNER_TEMP}/stub-api.out" 2>/dev/null || true
+            kill "${stub_pid}" 2>/dev/null || true
+            exit 1
+          fi
+          curl --fail --silent --show-error "http://127.0.0.1:${port}/repos/check/commits/sha/check-runs" >/dev/null
+          {
+            echo "STUB_API_URL=http://127.0.0.1:${port}"
+            echo "STUB_PID=${stub_pid}"
+          } >> "${GITHUB_ENV}"
+
       - name: Record start time
         shell: bash
         run: |
@@ -925,10 +982,10 @@ jobs:
         uses: ./.github/actions/wait-for-checks
         with:
           contexts: this-context-does-not-exist
-          timeout-seconds: 30
+          timeout-seconds: 15
           poll-interval-seconds: 5
-          api-url: ${{ contains(github.api_url, '/api/v1') && 'https://api.github.com' || '' }}
-          token: ${{ !contains(github.api_url, '/api/v1') && github.token || '' }}
+          api-url: ${{ contains(github.api_url, '/api/v1') && env.STUB_API_URL || '' }}
+          token: ${{ !contains(github.api_url, '/api/v1') && github.token || 'stub-token' }}
 
       - name: Assert the wait failed inside its bound and said why
         id: assert
@@ -949,10 +1006,10 @@ jobs:
             exit 1
           fi
 
-          # Bounded: a 30s wait that ran for minutes would mean the deadline is
+          # Bounded: a 15s wait that ran for minutes would mean the deadline is
           # not enforced, which is the whole contract.
           if (( elapsed > 90 )); then
-            echo "::error::the 30s bounded wait took ${elapsed}s"
+            echo "::error::the 15s bounded wait took ${elapsed}s"
             exit 1
           fi
 
@@ -964,6 +1021,14 @@ jobs:
           fi
 
           echo "bounded wait failed in ${elapsed}s and reported: ${STATES}"
+
+      - name: Stop Forgejo check-runs stub
+        if: ${{ always() && contains(github.api_url, '/api/v1') }}
+        shell: bash
+        run: |
+          if [[ -n "${STUB_PID:-}" ]]; then
+            kill "$STUB_PID" 2>/dev/null || true
+          fi
 
   # The sign-in step's branches are proven against a stub wp in the contract
   # suite. This job proves the live download/install path for the published
