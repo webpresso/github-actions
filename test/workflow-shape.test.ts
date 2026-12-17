@@ -18,6 +18,7 @@ import {
   NODE_BIN,
   NON_TOOLCHAIN_WORKFLOWS,
   README_PATH,
+  REMOTE_WAIT_FOR_CHECKS_PREFIX,
   REPO_ROOT,
   SETUP_TOOLCHAIN_USES,
   SETUP_WP_ENTITLEMENT_EXPRESSION,
@@ -25,6 +26,7 @@ import {
   setupWpVersionDefault,
   SETUP_WP_VERSION_EXPRESSION,
   SETUP_WP_WORKFLOWS,
+  WAIT_FOR_CHECKS_USES_RE,
   WP_ENTITLEMENT_SECRET,
   WP_VERSION_INPUT,
   WORKFLOW_PREVIEW,
@@ -496,6 +498,70 @@ describe("pin consistency", () => {
     );
     expect(references.length).toBeGreaterThan(0);
     expect([...new Set(references)]).toStrictEqual([SETUP_TOOLCHAIN_USES]);
+  });
+
+  it("setup-webpresso-toolchain and wait-for-checks pins never point to a pre-Bun commit containing pnpm/action-setup", () => {
+    const preBunShas = new Set(["5156d9e646c18a13f2d76360680479dbc73843ae"]);
+
+    const toolchainRefs = workflowAndActionPaths().flatMap((path) =>
+      allUses(loadYaml(path)).filter((value) => isToolchainUses(value)),
+    );
+    expect(toolchainRefs.length).toBeGreaterThan(0);
+    expect([...new Set(toolchainRefs)]).toStrictEqual([SETUP_TOOLCHAIN_USES]);
+
+    const toolchainSha = SETUP_TOOLCHAIN_USES.split("@")[1] ?? "";
+    expect(toolchainSha).toMatch(/^[0-9a-f]{40}$/u);
+    expect(preBunShas.has(toolchainSha)).toBe(false);
+
+    const waitForChecksRefs = workflowAndActionPaths().flatMap((path) =>
+      allUses(loadYaml(path)).filter(
+        (value) => WAIT_FOR_CHECKS_USES_RE.test(value) && !value.startsWith("./"),
+      ),
+    );
+    expect(waitForChecksRefs.length).toBeGreaterThan(0);
+    const uniqueWaitRefs = [...new Set(waitForChecksRefs)];
+    expect(uniqueWaitRefs).toHaveLength(1);
+    expect(uniqueWaitRefs[0]).toStartWith(REMOTE_WAIT_FOR_CHECKS_PREFIX);
+    expect(uniqueWaitRefs[0]).toMatch(FULL_SHA_USES_RE);
+    const waitSha = (uniqueWaitRefs[0] ?? "").split("@")[1] ?? "";
+    expect(preBunShas.has(waitSha)).toBe(false);
+
+    // Current toolchain action on disk must remain Bun-native without pnpm/action-setup.
+    const currentToolchain = readRepoFile(ACTION_TOOLCHAIN);
+    expect(currentToolchain).not.toInclude("pnpm/action-setup");
+    expect(currentToolchain).toInclude("oven-sh/setup-bun");
+
+    // In full git history (e.g. local repo and contract-tests fetch-depth: 0),
+    // prove the exact pinned commit SHA itself has no pnpm/action-setup.
+    const isShallow =
+      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      }).trim() === "true";
+
+    let commitPresent = false;
+    try {
+      execFileSync("git", ["cat-file", "-e", `${toolchainSha}^{commit}`], {
+        cwd: REPO_ROOT,
+        stdio: "ignore",
+      });
+      commitPresent = true;
+    } catch {
+      commitPresent = false;
+    }
+
+    if (!isShallow) {
+      expect(commitPresent, `pinned commit ${toolchainSha} must exist in git history`).toBe(true);
+    }
+    if (commitPresent) {
+      const pinnedToolchain = execFileSync(
+        "git",
+        ["show", `${toolchainSha}:.github/actions/setup-webpresso-toolchain/action.yml`],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(pinnedToolchain).not.toInclude("pnpm/action-setup");
+      expect(pinnedToolchain).toInclude("oven-sh/setup-bun");
+    }
   });
 
   it("every setup-wp reference in the repo is the same full-SHA pin", () => {
