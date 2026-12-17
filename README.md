@@ -2,16 +2,20 @@
 
 Public reusable GitHub Actions workflows for Webpresso consumer repositories.
 
-Current workflows:
+Current workflows and composite actions:
 
 - `.github/workflows/webpresso-security.yml`
 - `.github/workflows/cloudflare-preview.yml`
 - `.github/workflows/cloudflare-production.yml`
 - `.github/workflows/changesets-release.yml`
+- `.github/workflows/update-major-tag.yml`
+- `.github/workflows/self-test.yml`
+- `.github/actions/bun-install/action.yml`
 - `.github/actions/setup-webpresso-toolchain/action.yml`
+- `.github/actions/setup-wp/action.yml`
 - `.github/actions/wait-for-checks/action.yml`
 
-Consumers whose repository policy allows tag refs (`sha_pinning_required: false`, including `webpresso/app`, `webpresso/monorepo`, and `webpresso/framework`) can reference first-party `webpresso/github-actions/*` workflows and actions at `@v1` (protected major release channel). Internal composite-action references inside `webpresso/github-actions` itself (where `sha_pinning_required: true` is enforced) and all third-party actions must still be pinned by full commit SHA.
+Consumers whose repository policy allows tag refs (`sha_pinning_required: false`, including `webpresso/app`, `webpresso/monorepo`, and `webpresso/framework`) can reference first-party `webpresso/github-actions/*` workflows and actions at `@v2` (floating major release channel maintained by `.github/workflows/update-major-tag.yml`). Consumers enforcing SHA pinning and internal composite-action references inside `webpresso/github-actions` itself (where `sha_pinning_required: true` is enforced), as well as all third-party actions, must pin by full commit SHA (for example `7c2d9b9b22081f42ebeec72c12be5d0a42002a14`).
 
 ## Contributing: the contract tests
 
@@ -35,17 +39,20 @@ That is the whole thing: no dependency install and no other runtime to
 provision. The root `package.json` declares only a name and `private: true`;
 it carries no scripts or dependencies and exists because `wp format` needs a
 workspace root. The suite lives in `test/*.test.ts` and shares
-`test/helpers.ts`. `node` is used _inside_ the tests to execute the workflows'
-embedded scripts, matching what the GitHub Actions runner does; it is
-preinstalled on GitHub-hosted runners and on any normal dev machine.
+`test/helpers.ts`. `bun test` executes the workflows' and actions' extracted
+embedded scripts (JavaScript heredocs under `bun` and shell steps under
+`bash`), and validates embedded JavaScript syntax with `Bun.Transpiler` plus
+`node --check` on pre-toolchain fallback scripts (matching the `node` fallback
+when `bun` is not yet on `PATH`).
 
 `.github/workflows/self-test.yml` runs `bun test` on every pull request and on
 every push to `main`, so a broken contract cannot merge green.
 
 Shared toolchain action (`setup-webpresso-toolchain`):
 
-- installs the caller's pnpm (from `package.json#packageManager`, read by `pnpm/action-setup`) and configures Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), Vite+, and (optionally) Bun (`bun-version` defaults `"1.4.4"`)
-- installs Vite+ with the immutable official setup action, which resolves the caller's pinned version from `package.json`, workspace catalogs, and the lockfile
+- configures Bun (`install-bun` defaults `"true"`, `bun-version` defaults `"1.4.4"`) and Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), preferring exact-version baked runner binaries (`${BUN_INSTALL:-/home/runner/.bun}/bin/bun`, `${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node/<version>/<arch>/bin/node`, or `PATH`) before falling back to SHA-pinned `oven-sh/setup-bun` and `actions/setup-node` (`package-manager-cache` is kept for caller compatibility and ignored)
+- configures `BUN_INSTALL_CACHE_DIR` (defaulting to `${WP_CI_BUN_CACHE_DIR:-/home/runner/_work/_bun-cache}` when unset and writable) and exposes `store_started_empty`; when `WP_CI_CACHE` is offered as an in-cluster `.svc` URL and passes `/-/ready?route=npm`, exports `BUN_CONFIG_REGISTRY=${base}/npm/` and `WP_CI_CACHE_ACTIVE=true` (paired with `.github/actions/bun-install`, which retries once directly against `https://registry.npmjs.org/` if an install fails while `WP_CI_CACHE_ACTIVE=true`)
+- resolves an exact-version baked `vp` binary when available, otherwise installs Vite+ via the immutable SHA-pinned `voidzero-dev/setup-vp` (`BUN_CONFIG_REGISTRY=https://registry.npmjs.org/`), which resolves the caller's pinned version from `package.json`, workspace catalogs (`bunfig.toml` or `package.json#workspaces.catalogs`), and the lockfile, then asserts the installed `vp` satisfies it
 - configures Vite+ with `run-install: false`; dependency installation remains owned by each reusable workflow so setup never performs a duplicate install
 
 wp install contract (`setup-wp`):
@@ -73,12 +80,12 @@ Sign-in for login-only wp (`setup-wp` inputs `auth` and `entitlement`):
 - the step calls the installed binary by path and holds the output of `wp auth ci` or `wp auth import --stdin` in a private file under `RUNNER_TEMP` until the entitlement wp wrote (resolved from `${RUNNER_TEMP}/webpresso/auth/entitlement.jwt` or `${WEBPRESSO_HOME:-${HOME}/.webpresso}/auth` via `current.json`) is masked; only then is that output printed. A failing `wp auth ci` or `wp auth import --stdin` fails the step with exit 18. If wp reports success without a verified regular entitlement file in either location, wp and `setup-wp` disagree on the contract: the step withholds wp's output and fails with exit 19. Afterwards `wp auth status --json` must report `signed-in` with kind `ci` or `breakglass`, or the step fails with exit 19
 - `permissions: id-token: write` covers the whole job: every later step, including a caller's install command, can mint an OIDC token for any audience and read the entitlement. The entitlement grants Webpresso CLI use only, never provider or runtime secrets; keep `id-token: write` off jobs that do not run wp
 
-Login-only wp in the reusable workflows (`wp_version` and `wp_entitlement`):
+Login-only wp in the reusable workflows (`wp_version`, `wp_auth`, and `wp_entitlement`):
 
-- all four reusable workflows install wp through the same `setup-wp` commit and leave its `auth` at `auto`. The optional input `wp_version` selects the release and defaults to `0.0.27`, a published login-only release (>= `0.0.24`) that publishes install archives and signs in with `wp auth ci`. The value is passed verbatim to `setup-wp` `version` and must be an exact semver of `0.0.16` or later
+- all four reusable workflows install wp through the same `setup-wp` commit and accept `wp_auth` (defaulting to `auto`; accepts `auto`, `oidc`, or `none`, forwarded to `setup-wp` `auth`). The optional input `wp_version` selects the release and defaults to `0.0.27`, a published login-only release (>= `0.0.24`) that publishes install archives and signs in with `wp auth ci`. The value is passed verbatim to `setup-wp` `version` and must be an exact semver of `0.0.16` or later
 - moving the pin changes the installed wp even when a caller sets nothing: the earlier pins installed `0.0.6` (`ed99fb92`), `0.0.5` (`2003ca95`), or `0.0.21`, and this pin installs `0.0.27` (login-only, requiring `id-token: write`). In the same change as the pin move, confirm every calling job grants `id-token: write` or set `wp_version` to a release you have tested
 - the `0.0.27` default is temporary until the next release line moves forward; callers pinning older releases must move to `0.0.27` (or a currently published `>= 0.0.24` release) before the deletion of superseded releases, or `setup-wp` fails with exit 6 (download failed) once the release is gone
-- these workflows pin `setup-wp` at `529ad0c3`, which installs the whole verified release archive tree atomically and keeps the sign-in floor at `0.0.24` (and adds `wp >= 0.0.27` `current.json` entitlement resolution). Earlier commits of these workflows pinned `setup-wp` at `12f62549` (pre-`0.0.27` entitlement paths) or `cd003ce0` (whose floor was `0.0.23`). Self-test's `setup-wp-remote-pin` job runs this exact pin with `0.0.27` (`auth: none`) on every pull request, so an unreachable pin fails there first
+- these workflows pin `setup-wp` at `c48e281e` (which builds on `529ad0c3`'s whole-archive atomic install, `0.0.24` sign-in floor, and `wp >= 0.0.27` `current.json` entitlement resolution with `auth` input support and Forgejo in-cluster OIDC URL rewriting). Earlier commits of these workflows pinned `setup-wp` at `12f62549` (pre-`0.0.27` entitlement paths) or `cd003ce0` (whose floor was `0.0.23`). Self-test's `setup-wp-remote-pin` job runs this exact pin with `0.0.27` (`auth: none`) on every pull request, so an unreachable pin fails there first
 - the optional secret `wp_entitlement` is forwarded to `setup-wp` `entitlement` and to nothing else. It is break-glass only, for when api.webpresso.ai cannot exchange OIDC tokens; every run that uses it ends with a warning naming kind `breakglass`. How it reaches the job depends on whether the job binds an environment:
   - `changesets-release.yml` and `webpresso-security.yml`: their jobs declare no `environment:`, and a job that calls a reusable workflow cannot declare one, so an environment secret can never reach them. Store the break-glass entitlement as a short-lived repository secret, pass it explicitly as `wp_entitlement: ${{ secrets.WP_ENTITLEMENT }}`, and delete the secret once the exchange works again
   - `cloudflare-preview.yml` and `cloudflare-production.yml`: their jobs declare `environment: <github_environment>`, so GitHub takes `wp_entitlement` from an environment secret named `WP_ENTITLEMENT` in that environment when one exists, instead of the value the caller passed. Store the break-glass entitlement there and delete it afterwards. A standing environment secret of that name forces break-glass on every run at a login-only `wp_version`, however the caller is written
@@ -99,17 +106,20 @@ unproven commit therefore fails before it costs setup time or touches a secret
 manager.
 
 ```yaml
-- uses: webpresso/github-actions/.github/actions/wait-for-checks@v1
+- uses: webpresso/github-actions/.github/actions/wait-for-checks@v2 # or full commit SHA e.g. 7c2d9b9b22081f42ebeec72c12be5d0a42002a14
   with:
     contexts: wp-check # comma and/or newline separated check-run NAMES
     timeout-seconds: 900 # hard upper bound (default)
     poll-interval-seconds: 20 # default
     workflow: ci.yml # optional; only needed to disambiguate (see below)
+    api-url: https://api.github.com # optional; overrides GITHUB_API_URL (default "")
 ```
 
 The calling job must grant `permissions: { checks: read }` — plus
 `actions: read` when `workflow` is set, because attributing a check run to its
-workflow requires reading the owning workflow run.
+workflow requires reading the owning workflow run. `api-url` overrides
+`GITHUB_API_URL` (useful on Forgejo runners where `GITHUB_API_URL` is reserved
+to Forgejo's `/api/v1` endpoint).
 
 `ref` defaults to `${{ github.event.pull_request.head.sha || github.sha }}`,
 **not** a bare `github.sha`: on a `pull_request` event `github.sha` is the
@@ -161,7 +171,7 @@ jobs:
       packages: read
       id-token: write
       checks: read # job-level permissions REPLACE the defaults; list them all
-    uses: webpresso/github-actions/.github/workflows/cloudflare-production.yml@<full-commit-sha>
+    uses: webpresso/github-actions/.github/workflows/cloudflare-production.yml@7c2d9b9b22081f42ebeec72c12be5d0a42002a14 # or @v2 when tag refs are allowed
     with:
       require_checks: wp-check # empty (the default) disables the gate entirely
       require_checks_timeout_seconds: 900
@@ -232,3 +242,28 @@ enforces the same contract again at execution time. Callers using Doppler OIDC
 set `doppler_identity_id` and omit `ci_secret_provider_token`. To enable
 rollback, the caller's deploy block writes `release_id=<id>` to
 `$GITHUB_OUTPUT` and reads the provided `RELEASE_ID` in `rollback_command`.
+
+### Production deploy inputs and outputs (`cloudflare-production.yml`)
+
+In addition to the shared secret, gate, and toolchain inputs,
+`cloudflare-production.yml` exposes:
+
+- `wp_version` (optional string, default `"0.0.27"`): exact `wp` release semver
+  passed to `setup-wp` (`version`); releases `0.0.24` and later are login-only
+  and sign in with the job's OIDC token
+- `wp_auth` (optional string, default `"auto"`): sign-in mode (`auto`, `oidc`,
+  or `none`) forwarded to `setup-wp` (`auth`)
+- `wp_entitlement` (optional secret): break-glass `wp` entitlement forwarded to
+  `setup-wp` (`entitlement`); because the `production` job binds
+  `environment: ${{ inputs.github_environment }}`, an environment secret named
+  `WP_ENTITLEMENT` in that environment overrides any value passed by the caller
+- `skip_wp_setup` (optional boolean, default `false`): 3 AM break-glass flag
+  for when `api.webpresso.ai` is unreachable for OIDC exchange; skips
+  `setup-wp` and, for Doppler-backed profiles (requiring non-empty
+  `doppler_project` and `doppler_config`), downloads and masks all Doppler
+  secrets via `doppler secrets download --no-file --format json` (`::add-mask::`)
+  before running `deploy_command` and `rollback_command` through `doppler run`
+  instead of `wp secrets run`
+- `deploy_outputs` (workflow output): opaque passthrough of the caller deploy
+  block's `deploy_outputs` step output (written to `$GITHUB_OUTPUT` by
+  `deploy_command`); empty when the deploy block writes nothing
