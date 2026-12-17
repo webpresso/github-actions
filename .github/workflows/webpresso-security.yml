@@ -152,7 +152,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@5156d9e646c18a13f2d76360680479dbc73843ae
+      - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@5106d4f5e6f7b844764ff7fbec22b3c628e2776c
         with:
           node-version: ${{ inputs.node_version }}
           bun-version: ${{ inputs.bun_version }}
