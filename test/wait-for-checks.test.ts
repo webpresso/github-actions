@@ -22,6 +22,7 @@ import {
   allUses,
   asRecord,
   dig,
+  digString,
   extractHeredocs,
   jsSyntaxCheck,
   loadYaml,
@@ -635,11 +636,39 @@ describe("self-test.yml exercises the action against the live API", () => {
     expect(dig(steps[0], "with", "poll-interval-seconds")).toBe(5);
     expect(steps[0]?.["continue-on-error"]).toBe(true);
 
+    // The Forgejo runner has no check-runs API, so the job starts a local
+    // Bun HTTP stub gated on Forgejo's `/api/v1` API URL and kills it
+    // unconditionally in cleanup.
+    const jobSteps = stepsOf(job);
+    const startStub = jobSteps.find(
+      (step) => typeof step["run"] === "string" && step["run"].includes("STUB_API_URL"),
+    );
+    if (!startStub) {
+      throw new Error("expected a Forgejo local Bun HTTP stub start step");
+    }
+    expect(digString(startStub, "if")).toInclude("contains(github.api_url, '/api/v1')");
+    const startStubRun = digString(startStub, "run") ?? "";
+    expect(startStubRun).toInclude("127.0.0.1");
+    expect(startStubRun).toInclude("STUB_API_URL");
+    expect(startStubRun).toInclude("STUB_PID");
+
+    expect(digString(steps[0], "with", "api-url")).toInclude("env.STUB_API_URL");
+    const tokenExpr = digString(steps[0], "with", "token") ?? "";
+    expect(tokenExpr).toInclude("contains(github.api_url, '/api/v1')");
+    expect(tokenExpr).toInclude("stub-token");
+    expect(tokenExpr).toInclude("github.token");
+
+    const stopStub = jobSteps.find(
+      (step) => typeof step["run"] === "string" && /kill\s+"?\$\{?STUB_PID\b/u.test(step["run"]),
+    );
+    if (!stopStub) {
+      throw new Error("expected a cleanup step that kills STUB_PID");
+    }
+    expect(digString(stopStub, "if")).toInclude("always()");
+
     // The assertion step must check the outcome, the elapsed bound, and that
     // the message distinguished a never-observed context from a pending one.
-    const assertion = stepsOf(jobs["wait-for-checks-bounded-failure"]).find(
-      (step) => step["id"] === "assert",
-    );
+    const assertion = jobSteps.find((step) => step["id"] === "assert");
     const body = typeof assertion?.["run"] === "string" ? assertion["run"] : "";
     expect(body).toInclude("NEVER OBSERVED");
     expect(body).toInclude("failure");
