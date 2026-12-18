@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import {
   ACTION_SETUP_WP,
   ACTION_TOOLCHAIN,
@@ -201,5 +203,54 @@ describe("setup-wp current information", () => {
         .update(JSON.stringify(withoutDescriptions(toolchainAction)))
         .digest("hex"),
     ).toBe(ACTION_BEHAVIOR_SHA256);
+  });
+
+  it("enforces the non-essential Node.js/npm allowlist across .github/, .tool-versions, README.md, and test/", () => {
+    const roots = [".github", ".tool-versions", "README.md", "test"];
+    const pattern = /\b(node|npm|npx|nodejs)\b|actions\/setup-node/;
+    const allowlist: ReadonlyArray<readonly [RegExp, RegExp]> = [
+      [
+        /^\.github\/actions\/setup-webpresso-toolchain\/action\.yml$/,
+        /actions\/setup-node|install-node|node-version|setup-node|command -v node|\/node"|hostedtoolcache|\/npm\/|route=npm|npm registry|require\("node:/,
+      ],
+      [/^\.github\/actions\/setup-wp\/action\.yml$/, /node_modules|node-modules|npm install/],
+      [/^\.github\/actions\/bun-install\/action\.yml$/, /registry\.npmjs\.org/],
+      [
+        /^\.github\/actions\/wait-for-checks\/action\.yml$/,
+        /wait-for-checks|Runtime choice: `node`|`node` is preinstalled|`node` against a mocked|command -v node|require\("node:/,
+      ],
+      [/^\.github\/scripts\//, /from "node:/],
+      [
+        /^\.github\/workflows\/changesets-release\.yml$/,
+        /npm publish|setup-node|node-version|command -v node|requires bun or node|require\(["']node:/,
+      ],
+      [
+        /^\.github\/workflows\/(cloudflare-|webpresso-security|self-test)/,
+        /from "node:|require\("node:|node-version|install-node|node --check|under node against|runs under `bun test` with zero npm|\/npm|route=npm/,
+      ],
+      [
+        /^README\.md$/,
+        /node --check|`node` when `bun`|node fallback|setup-node|install-node|node-version|hostedtoolcache|bin\/node|\/npm\//,
+      ],
+      [
+        /^test\//,
+        /node:|node --check|NODE_BIN|YamlNode|Object\.entries\(node\)|typeof node|Array\.isArray\(node\)|isRecordNode\(node\)|isArrayNode\(node\)|return node|dig\(node|= node;|nodeBin|nodeRes|setup-node|install-node|node-version|npm|zero npm|\/npm|hostedtoolcache|HEREDOC_PATTERN|node_modules|node-modules|under `node`|under bun and node|embedded node|action\.yml|node <<|CJS compatibility|non-essential Node|allowlist|actions\\\/setup-node/,
+      ],
+    ];
+    const walk = (p: string): string[] =>
+      statSync(p).isDirectory() ? readdirSync(p).flatMap((child) => walk(join(p, child))) : [p];
+    const violations: string[] = [];
+    for (const root of roots) {
+      for (const file of walk(root)) {
+        const rel = file.replace(/\\/g, "/");
+        for (const [idx, line] of readFileSync(file, "utf8").split("\n").entries()) {
+          if (!pattern.test(line)) continue;
+          if (!allowlist.some(([fileRe, lineRe]) => fileRe.test(rel) && lineRe.test(line))) {
+            violations.push(`${rel}:${idx + 1}:${line}`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });
