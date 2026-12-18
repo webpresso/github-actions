@@ -333,10 +333,10 @@ export function isSetupWpUses(value: string): boolean {
  * (`/node <<'NODE'\n.../`) missed entirely. Group 1 is the opener line, group 2
  * the script body.
  */
-const HEREDOC_PATTERN = String.raw`((?:(?:bun|node|"\$\{JS_CMD\}")[^\n]*|cat >[^\n]*) <<'NODE'[^\n]*)\n([\s\S]*?)^\s*NODE$`;
+const HEREDOC_PATTERN = String.raw`((?:(?:bun|node|"\$\{JS_CMD\}")[^\n]*|cat >[^\n]*) <<'(NODE|BUN)'[^\n]*)\n([\s\S]*?)^\s*\2$`;
 
 export type EmbeddedHeredoc = {
-  /** The opener line, e.g. `node <<'NODE'` or `cat > "${HELPER}" <<'NODE'`. */
+  /** The opener line, e.g. `bun - <<'BUN'` or `cat > "${HELPER}" <<'BUN'`. */
   readonly opener: string;
   /** The script body between the delimiters. */
   readonly body: string;
@@ -344,7 +344,7 @@ export type EmbeddedHeredoc = {
 
 export function extractHeredocs(text: string): readonly EmbeddedHeredoc[] {
   const matches = [...text.matchAll(new RegExp(HEREDOC_PATTERN, "gmu"))];
-  return matches.map((match) => ({ opener: match[1] ?? "", body: match[2] ?? "" }));
+  return matches.map((match) => ({ opener: match[1] ?? "", body: match[3] ?? "" }));
 }
 
 /* -------------------------------------------------------------------------- */

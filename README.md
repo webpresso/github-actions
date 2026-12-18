@@ -42,8 +42,8 @@ workspace root. The suite lives in `test/*.test.ts` and shares
 `test/helpers.ts`. `bun test` executes the workflows' and actions' extracted
 embedded scripts (JavaScript heredocs under `bun` and shell steps under
 `bash`), and validates embedded JavaScript syntax with `Bun.Transpiler` plus
-`node --check` on pre-toolchain fallback scripts (matching the `node` fallback
-when `bun` is not yet on `PATH`).
+`node --check` on pre-toolchain fallback scripts (when `bun` is not yet on
+`PATH` on stock GitHub-hosted runners).
 
 `.github/workflows/self-test.yml` runs `bun test` on every pull request and on
 every push to `main`, so a broken contract cannot merge green.

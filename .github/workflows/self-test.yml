@@ -7,9 +7,9 @@ name: Self-test
 #
 # One toolchain, one command. The suite runs under `bun test` with zero npm
 # dependencies (`Bun.YAML` is built in; the root package.json is only a
-# private workspace marker for `wp format`). `node` is still
-# used inside the tests to execute the workflows' embedded scripts -- that is
-# what the Actions runner does -- and ships preinstalled on ubuntu-latest.
+# private workspace marker for `wp format`). Extracted embedded scripts run
+# under `bun` (matching workflow runtime), while `node --check` is reserved
+# only for pre-toolchain fallback scripts that run before `setup-bun`.
 
 on:
   pull_request:
@@ -813,6 +813,12 @@ jobs:
       # (no /commits/<ref>/check-runs endpoint) and GitHub Actions posts a billing-locked
       # failure on api.github.com; on Forgejo, serve a local CheckRuns stub over HTTP so
       # the composite's real polling/parsing path runs cleanly against WAIT_API_URL.
+      - name: Set up Bun for Forgejo stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
       - name: Configure check-runs API endpoint
         id: check_api
         if: ${{ contains(github.api_url, '/api/v1') }}
@@ -821,30 +827,31 @@ jobs:
           TARGET_CONTEXT: contract-tests
         run: |
           set -euo pipefail
-          cat > "${RUNNER_TEMP}/stub-check-runs.mjs" <<'JS'
-          import { writeFileSync } from "node:fs";
-          import { createServer } from "node:http";
+          cat > "${RUNNER_TEMP}/stub-check-runs.ts" <<'TS'
           const portFile = process.env.STUB_PORT;
           const context = process.env.TARGET_CONTEXT;
-          const server = createServer((_req, res) => {
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({
-              check_runs: [{
-                name: context,
-                status: "completed",
-                conclusion: "success",
-                details_url: "https://forgejo.jaguar-ling.ts.net/webpresso/github-actions/actions",
-              }],
-            }));
+          if (!portFile) {
+            throw new Error("STUB_PORT is required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch() {
+              return Response.json({
+                check_runs: [{
+                  name: context,
+                  status: "completed",
+                  conclusion: "success",
+                  details_url: "https://forgejo.jaguar-ling.ts.net/webpresso/github-actions/actions",
+                }],
+              });
+            },
           });
-          server.listen(0, "127.0.0.1", () => {
-            const addr = server.address();
-            writeFileSync(portFile, String(addr.port), "utf8");
-          });
-          JS
+          await Bun.write(portFile, String(server.port));
+          TS
           stub_port="${RUNNER_TEMP}/stub-check-runs.port"
           rm -f "${stub_port}"
-          STUB_PORT="${stub_port}" TARGET_CONTEXT="${TARGET_CONTEXT}" nohup node "${RUNNER_TEMP}/stub-check-runs.mjs" >"${RUNNER_TEMP}/stub-check-runs.out" 2>&1 &
+          STUB_PORT="${stub_port}" TARGET_CONTEXT="${TARGET_CONTEXT}" nohup bun "${RUNNER_TEMP}/stub-check-runs.ts" >"${RUNNER_TEMP}/stub-check-runs.out" 2>&1 &
           for _ in $(seq 1 30); do
             if [[ -s "${stub_port}" ]]; then
               break
@@ -1143,6 +1150,7 @@ jobs:
         uses: ./.github/actions/setup-webpresso-toolchain
         with:
           package-manager-cache: false
+          install-node: false
           install-bun: false
 
       - name: Assert store_started_empty and BUN_INSTALL_CACHE_DIR scoping
@@ -1172,6 +1180,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bun for CI cache stub
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
       - name: Start stub CI cache registry that passes ready probe and fails install
         shell: bash
         run: |
@@ -1186,30 +1199,31 @@ jobs:
             }
           }
           JSON
-          cat > "${RUNNER_TEMP}/stub-registry.mjs" <<'JS'
-          import { appendFileSync, writeFileSync } from "node:fs";
-          import { createServer } from "node:http";
+          cat > "${RUNNER_TEMP}/stub-registry.ts" <<'TS'
+          import { appendFileSync } from "node:fs";
           const logFile = process.env.STUB_LOG;
           const portFile = process.env.STUB_PORT;
-          const server = createServer((req, res) => {
-            appendFileSync(logFile, `${req.method} ${req.url}\n`);
-            if (req.url === "/-/ready?route=npm") {
-              res.writeHead(200, { "Content-Type": "text/plain" });
-              res.end("ok");
-              return;
-            }
-            res.writeHead(503, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "ci_cache_unavailable" }));
+          if (!logFile || !portFile) {
+            throw new Error("STUB_LOG and STUB_PORT are required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+              const url = new URL(req.url);
+              appendFileSync(logFile, `${req.method} ${url.pathname}${url.search}\n`);
+              if (`${url.pathname}${url.search}` === "/-/ready?route=npm") {
+                return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+              }
+              return Response.json({ error: "ci_cache_unavailable" }, { status: 503 });
+            },
           });
-          server.listen(0, "127.0.0.1", () => {
-            const addr = server.address();
-            writeFileSync(portFile, String(addr.port), "utf8");
-          });
-          JS
+          await Bun.write(portFile, String(server.port));
+          TS
           stub_log="${RUNNER_TEMP}/stub-registry.log"
           stub_port="${RUNNER_TEMP}/stub-registry.port"
           : > "${stub_log}"
-          STUB_LOG="${stub_log}" STUB_PORT="${stub_port}" nohup node "${RUNNER_TEMP}/stub-registry.mjs" >"${RUNNER_TEMP}/stub-registry.out" 2>&1 &
+          STUB_LOG="${stub_log}" STUB_PORT="${stub_port}" nohup bun "${RUNNER_TEMP}/stub-registry.ts" >"${RUNNER_TEMP}/stub-registry.out" 2>&1 &
           for _ in $(seq 1 30); do
             if [[ -s "${stub_port}" ]]; then
               break
@@ -1237,6 +1251,7 @@ jobs:
         uses: ./.github/actions/setup-webpresso-toolchain
         with:
           package-manager-cache: false
+          install-node: false
 
       - name: Assert CI cache was activated before install
         shell: bash

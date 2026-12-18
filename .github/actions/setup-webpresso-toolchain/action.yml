@@ -179,10 +179,10 @@ runs:
         set -uo pipefail
         kind="unknown"
         requirement=""
-        resolver="$(command -v bun || command -v node || true)"
+        resolver="$(command -v bun || true)"
         if [ -n "${resolver}" ]; then
           info_file="$(mktemp)"
-          "${resolver}" - > "${info_file}" 2>/dev/null <<'NODE'
+          "${resolver}" - > "${info_file}" 2>/dev/null <<'BUN'
           const fs = require("node:fs");
           let kind = "unknown";
           let requirement = "";
@@ -243,7 +243,7 @@ runs:
           } catch {}
           console.log(kind);
           console.log(requirement);
-        NODE
+        BUN
           kind="$(sed -n '1p' "${info_file}")"
           requirement="$(sed -n '2p' "${info_file}")"
           rm -f "${info_file}"
