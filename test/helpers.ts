@@ -216,8 +216,14 @@ export function findStepById(workflow: YamlNode, id: string): YamlRecord | undef
 /* File discovery                                                              */
 /* -------------------------------------------------------------------------- */
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function scanSorted(root: string, pattern: string): readonly string[] {
-  return [...new Glob(pattern).scanSync(root)].map((relative) => join(root, relative)).sort();
+  return [...new Glob(pattern).scanSync(root)]
+    .map((relative) => join(root, relative))
+    .sort(compareCodePoints);
 }
 
 export function workflowPaths(): readonly string[] {
@@ -225,7 +231,9 @@ export function workflowPaths(): readonly string[] {
 }
 
 export function workflowAndActionPaths(): readonly string[] {
-  return [...scanSorted(WORKFLOWS_DIR, "**/*.yml"), ...scanSorted(ACTIONS_DIR, "**/*.yml")].sort();
+  return [...scanSorted(WORKFLOWS_DIR, "**/*.yml"), ...scanSorted(ACTIONS_DIR, "**/*.yml")].sort(
+    compareCodePoints,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
