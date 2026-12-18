@@ -187,25 +187,24 @@ jobs:
           DESTROY_COMMAND: ${{ inputs.destroy_command }}
         run: |
           set -euo pipefail
-          JS_CMD="$(command -v bun || command -v node || true)"
-          if [ -z "${JS_CMD}" ]; then
-            echo "::error::preview input validation requires bun or node on PATH"
+          lane="${DEPLOY_LANE:-}"
+          mode="${DEPLOY_MODE:-}"
+          destroy_command="${DESTROY_COMMAND:-}"
+          if [[ ! "${lane}" =~ ^preview_main$|^preview_pr_[0-9]+$ ]]; then
+            echo "::error::Invalid preview lane \"${lane}\". Use preview_main or preview_pr_<n>."
             exit 1
           fi
-          "${JS_CMD}" - <<'NODE'
-          const lane = process.env.DEPLOY_LANE ?? "";
-          const mode = process.env.DEPLOY_MODE ?? "";
-          const destroyCommand = process.env.DESTROY_COMMAND ?? "";
-          if (!/^preview_main$|^preview_pr_\d+$/u.test(lane)) {
-            throw new Error(`Invalid preview lane "${lane}". Use preview_main or preview_pr_<n>.`);
-          }
-          if (mode !== "deploy" && mode !== "destroy") {
-            throw new Error(`Invalid preview mode "${mode}". Use deploy or destroy.`);
-          }
-          if (mode === "destroy" && destroyCommand.length === 0) {
-            throw new Error("mode=destroy requires workflow_call input destroy_command.");
-          }
-          NODE
+          case "${mode}" in
+            deploy|destroy) ;;
+            *)
+              echo "::error::Invalid preview mode \"${mode}\". Use deploy or destroy."
+              exit 1
+              ;;
+          esac
+          if [[ "${mode}" == "destroy" && -z "${destroy_command}" ]]; then
+            echo "::error::mode=destroy requires workflow_call input destroy_command."
+            exit 1
+          fi
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@5106d4f5e6f7b844764ff7fbec22b3c628e2776c
         with:
@@ -230,7 +229,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bun - <<'NODE' >> "$GITHUB_OUTPUT"
+          bun - <<'BUN' >> "$GITHUB_OUTPUT"
           const fs = require("node:fs");
           const path = ".webpresso/secrets.config.json";
           if (!fs.existsSync(path)) {
@@ -274,7 +273,7 @@ jobs:
           console.log(`manager=${provider.type}`);
           console.log(`project_id=${provider.project}`);
           console.log(`secret_environment=${profile.environment}`);
-          NODE
+          BUN
 
       - name: Install caller dependencies
         id: install
@@ -323,7 +322,7 @@ jobs:
           DOPPLER_OIDC_HELPER: ${{ runner.temp }}/webpresso-doppler-oidc.cjs
         run: |
           set -euo pipefail
-          cat > "${DOPPLER_OIDC_HELPER}" <<'NODE'
+          cat > "${DOPPLER_OIDC_HELPER}" <<'BUN'
           const fs = require("node:fs");
 
           async function main() {
@@ -362,7 +361,7 @@ jobs:
             console.error(error instanceof Error ? error.message : String(error));
             process.exitCode = 1;
           });
-          NODE
+          BUN
           bun -e 'const fs = require("node:fs"); new Bun.Transpiler({ loader: "js" }).transformSync(fs.readFileSync(process.argv[1], "utf8"));' "${DOPPLER_OIDC_HELPER}"
           chmod 700 "${DOPPLER_OIDC_HELPER}"
           printf 'path=%s\n' "${DOPPLER_OIDC_HELPER}" >> "$GITHUB_OUTPUT"

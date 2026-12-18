@@ -613,7 +613,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          bun - <<'NODE'
+          bun - <<'BUN'
           const { appendFileSync } = require("node:fs");
 
           function writeHold(hold) {
@@ -681,7 +681,7 @@ jobs:
           }
 
           main();
-          NODE
+          BUN
 
       - name: Configure release bot git identity
         id: oidc_git_identity
@@ -758,7 +758,7 @@ jobs:
           HOLD_RELEASE_TOKEN: ${{ steps.oidc_session.outputs.hold_release_token }}
         run: |
           set -euo pipefail
-          bun - <<'NODE'
+          bun - <<'BUN'
           async function main() {
             const explicitRaw = (process.env.MERGE_QUEUE_URL ?? "").trim();
             const rawUrl = explicitRaw !== "" ? explicitRaw : "https://merge-queue.webpresso.ai";
@@ -801,4 +801,4 @@ jobs:
           }
 
           main();
-          NODE
+          BUN
