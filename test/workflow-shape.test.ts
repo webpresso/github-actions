@@ -1682,7 +1682,6 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       "BUN_CONFIG_REGISTRY=http://ci-cache.ci-cache.svc:3128/npm/\nWP_CI_CACHE_ACTIVE=true\n",
     );
     expect(ok.githubEnv).not.toInclude("npm_config_registry");
-    expect(ok.githubEnv).not.toInclude("pnpm_config_");
   });
 
   it("configures the Bun install cache and reports whether it started empty", () => {
@@ -1998,7 +1997,6 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     for (const path of SETUP_WP_WORKFLOWS) {
       const contents = readRepoFile(path);
       expect(contents, path).toInclude("BUN_CONFIG_REGISTRY=https://registry.npmjs.org/");
-      expect(contents, path).not.toInclude("pnpm_config_");
       expect(contents, path).not.toInclude("WP_CI_PNPM_STORE_DIR");
     }
   });

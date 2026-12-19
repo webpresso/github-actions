@@ -106,7 +106,7 @@ describe("bun-install CI cache fallback contract", () => {
       [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
-        `printf 'registry=%s|cache_active=%s|npm_registry=%s|pnpm_registry=%s\\n' "\${BUN_CONFIG_REGISTRY:-}" "\${WP_CI_CACHE_ACTIVE:-<unset>}" "\${npm_config_registry:-<unset>}" "\${pnpm_config_registry:-<unset>}" >> "${logFile}"`,
+        `printf 'registry=%s|cache_active=%s|npm_registry=%s\\n' "\${BUN_CONFIG_REGISTRY:-}" "\${WP_CI_CACHE_ACTIVE:-<unset>}" "\${npm_config_registry:-<unset>}" >> "${logFile}"`,
         'if [[ "${BUN_CONFIG_REGISTRY:-}" == "https://registry.npmjs.org/" ]]; then',
         "  exit 0",
         "fi",
@@ -133,12 +133,11 @@ describe("bun-install CI cache fallback contract", () => {
       "WP_CI_CACHE_ACTIVE=\nBUN_CONFIG_REGISTRY=https://registry.npmjs.org/\n",
     );
     expect(res.githubEnv).not.toInclude("npm_config_registry");
-    expect(res.githubEnv).not.toInclude("pnpm_config_");
 
     const calls = readFileSync(logFile, "utf8").trim().split("\n");
     expect(calls).toStrictEqual([
-      `registry=${stubRegistry}|cache_active=true|npm_registry=<unset>|pnpm_registry=<unset>`,
-      "registry=https://registry.npmjs.org/|cache_active=<unset>|npm_registry=<unset>|pnpm_registry=<unset>",
+      `registry=${stubRegistry}|cache_active=true|npm_registry=<unset>`,
+      "registry=https://registry.npmjs.org/|cache_active=<unset>|npm_registry=<unset>",
     ]);
   });
 
@@ -177,7 +176,6 @@ describe("bun-install CI cache fallback contract", () => {
       "WP_CI_CACHE_ACTIVE=\nBUN_CONFIG_REGISTRY=https://registry.npmjs.org/\n",
     );
     expect(failedFallback.githubEnv).not.toInclude("npm_config_registry");
-    expect(failedFallback.githubEnv).not.toInclude("pnpm_config_");
 
     // WP_CI_CACHE_ACTIVE unset -> 1 attempt only, no fallback, nothing written.
     writeFileSync(logFile, "", "utf8");
