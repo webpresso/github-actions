@@ -44,7 +44,7 @@ every push to `main`, so a broken contract cannot merge green.
 
 Shared toolchain action (`setup-webpresso-toolchain`):
 
-- installs the caller's pnpm (from `package.json#packageManager`, read by `pnpm/action-setup`) and configures Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), Vite+, and (optionally) Bun (`bun-version` defaults `"1.4.4"`)
+- configures Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), installs Bun (`install-bun` defaults `"true"`, `bun-version` defaults `"1.4.4"`), and configures Vite+; there is no pnpm/npm package-manager setup step
 - installs Vite+ with the immutable official setup action, which resolves the caller's pinned version from `package.json`, workspace catalogs, and the lockfile
 - configures Vite+ with `run-install: false`; dependency installation remains owned by each reusable workflow so setup never performs a duplicate install
 
