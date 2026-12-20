@@ -42,6 +42,15 @@ jobs:
       - name: Contract tests
         run: bun test
 
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5
+        with:
+          go-version-file: test/forgejo/go.mod
+          cache-dependency-path: test/forgejo/go.sum
+
+      - name: Verify reusable workflows with the Forgejo server parser
+        # The YAML inputs live outside the Go module's test result cache.
+        run: go -C test/forgejo test -mod=readonly -count=1 ./...
+
       - name: Verify default wp_version across all workflows
         run: |
           bun -e '

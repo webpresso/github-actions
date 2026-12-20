@@ -1,0 +1,131 @@
+name: Update floating major tag
+
+on:
+  push:
+    tags:
+      - "v1.*.*"
+      - "v2.*.*"
+  workflow_dispatch:
+    inputs:
+      semver_tag:
+        description: "Optional exact v1.x.y or v2.x.y tag to resolve and advance its floating major tag (defaults to current main HEAD)"
+        required: false
+        default: ""
+        type: string
+      major_tag:
+        description: "Floating major tag to advance when semver_tag is empty (v1 or v2)"
+        required: false
+        default: "v2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update-major-tag:
+    name: Update floating major tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve target commit and advance major tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_SEMVER_TAG: ${{ inputs.semver_tag }}
+          INPUT_MAJOR_TAG: ${{ inputs.major_tag }}
+          DEFAULT_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+
+          git fetch --force --tags origin "+refs/heads/main:refs/remotes/origin/main"
+
+          target_sha=""
+          major_tag=""
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            if [[ ! "${REF_NAME}" =~ ^v(1|2)\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '${REF_NAME}' must match ^v(1|2)\\.[0-9]+\\.[0-9]+$"
+              exit 1
+            fi
+            major_tag="v${BASH_REMATCH[1]}"
+            target_sha="$(git rev-parse --verify "refs/tags/${REF_NAME}^{commit}")"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_SEMVER_TAG}" ]]; then
+            if [[ ! "${INPUT_SEMVER_TAG}" =~ ^v(1|2)\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::semver_tag '${INPUT_SEMVER_TAG}' must match ^v(1|2)\\.[0-9]+\\.[0-9]+$"
+              exit 1
+            fi
+            major_tag="v${BASH_REMATCH[1]}"
+            target_sha="$(git rev-parse --verify "refs/tags/${INPUT_SEMVER_TAG}^{commit}")"
+          else
+            major_tag="${INPUT_MAJOR_TAG:-v2}"
+            if [[ ! "${major_tag}" =~ ^v(1|2)$ ]]; then
+              echo "::error::major_tag '${major_tag}' must be v1 or v2"
+              exit 1
+            fi
+            target_sha="$(git rev-parse --verify "${DEFAULT_SHA}^{commit}")"
+          fi
+
+          if ! git merge-base --is-ancestor "${target_sha}" "refs/remotes/origin/main"; then
+            echo "::error::Target commit ${target_sha} is not reachable from origin/main; refusing to move ${major_tag}."
+            exit 1
+          fi
+
+          tag_exists="false"
+          if git rev-parse --verify "refs/tags/${major_tag}^{commit}" >/dev/null 2>&1; then
+            tag_exists="true"
+            current_major_sha="$(git rev-parse --verify "refs/tags/${major_tag}^{commit}")"
+            if [[ "${current_major_sha}" == "${target_sha}" ]]; then
+              echo "Tag ${major_tag} already points to ${target_sha}."
+              exit 0
+            fi
+            if ! git merge-base --is-ancestor "${current_major_sha}" "${target_sha}"; then
+              echo "::error::Current ${major_tag} commit ${current_major_sha} is not an ancestor of ${target_sha}; refusing non-fast-forward update."
+              exit 1
+            fi
+          fi
+
+          api_base="${GITHUB_API_URL:-https://api.github.com}"
+          api_base="${api_base%/}"
+          if [[ "${api_base}" == */api/v1 ]]; then
+            if [[ "${tag_exists}" == "true" ]]; then
+              curl -fsSL \
+                -X DELETE \
+                -H "Authorization: token ${GH_TOKEN}" \
+                "${api_base}/repos/${GITHUB_REPOSITORY}/tags/${major_tag}" >/dev/null || true
+            fi
+            curl -fsSL \
+              -X POST \
+              -H "Content-Type: application/json" \
+              -H "Authorization: token ${GH_TOKEN}" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/tags" \
+              -d "{\"tag_name\":\"${major_tag}\",\"target\":\"${target_sha}\"}" >/dev/null
+          elif [[ "${tag_exists}" == "true" ]]; then
+            curl -fsSL \
+              -X PATCH \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs/tags/${major_tag}" \
+              -d "{\"sha\":\"${target_sha}\",\"force\":true}" >/dev/null
+          else
+            curl -fsSL \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs" \
+              -d "{\"ref\":\"refs/tags/${major_tag}\",\"sha\":\"${target_sha}\"}" >/dev/null
+          fi
+
+          echo "Updated refs/tags/${major_tag} -> ${target_sha}"

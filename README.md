@@ -17,6 +17,31 @@ Current workflows and composite actions:
 
 Consumers whose repository policy allows tag refs (`sha_pinning_required: false`, including `webpresso/app`, `webpresso/monorepo`, and `webpresso/framework`) can reference first-party `webpresso/github-actions/*` workflows and actions at `@v2` (floating major release channel maintained by `.github/workflows/update-major-tag.yml`). Consumers enforcing SHA pinning and internal composite-action references inside `webpresso/github-actions` itself (where `sha_pinning_required: true` is enforced), as well as all third-party actions, must pin by full commit SHA (for example `7c2d9b9b22081f42ebeec72c12be5d0a42002a14`).
 
+## Choosing a workflow host
+
+GitHub callers use `.github/workflows/` and grant `permissions: id-token: write`
+to the calling job. Forgejo callers use `.forgejo/workflows/` for
+`cloudflare-preview.yml`, `cloudflare-production.yml` and `changesets-release.yml`.
+For example, replace `SHA` below with the same reviewed 40-character commit
+that contains both files:
+
+```text
+GitHub   webpresso/github-actions/.github/workflows/cloudflare-preview.yml@SHA
+Forgejo  webpresso/github-actions/.forgejo/workflows/cloudflare-preview.yml@SHA
+```
+
+Keep existing pins until Platform accepts the exact new workflow reference
+and SHA for the issuer alongside the previous binding. Run a preview canary
+and verify sign-in and explicit caller secret mappings before production.
+Restore the old pin on failure; retire the previous binding after rollout.
+The security workflow remains GitHub-only: Forgejo 17 would give the
+third-party scanner the same token access as the authenticated job.
+
+Edit `.github/workflows/`, run `bun scripts/forgejo-workflows.ts`, and commit
+the results. `bun test` checks the generated files, including the self-test
+and tag workflows that Forgejo needs in its preferred discovery directory.
+See [parser results and version constraints](docs/research/2026-12-20-dual-host-workflows.md).
+
 ## Contributing: the contract tests
 
 The workflows and composite actions in this repo are consumed by every
@@ -35,8 +60,10 @@ real git fixtures).
 bun test
 ```
 
-That is the whole thing: no dependency install and no other runtime to
-provision. The root `package.json` declares only a name and `private: true`;
+The Bun suite needs no dependency install. CI also runs
+`go -C test/forgejo test -mod=readonly -count=1 ./...` with Go 1.26 or newer to verify
+workflow expansion with the parser pinned by the Forgejo server.
+The root `package.json` maps `#forgejo-workflows` to the local generator;
 it carries no scripts or dependencies and exists because `wp format` needs a
 workspace root. The suite lives in `test/*.test.ts` and shares
 `test/helpers.ts`. `bun test` executes the workflows' and actions' extracted
@@ -130,6 +157,12 @@ the whole suite), so a bare default would make every PR-triggered wait fail as
 so a caller using `continue-on-error` can inspect why the wait ended; a later
 step cannot read the wait's step summary, because the runner gives every step
 its own `GITHUB_STEP_SUMMARY` file.
+
+When a deploy workflow enables `require_checks`, its checkout follows the
+checked commit: a caller-supplied full SHA, the head of a `pull_request`,
+or the triggering SHA for other events. Without the gate, checkout keeps
+its existing `checkout_ref` or triggering SHA default. Only enable deployments
+for trusted code.
 
 Three decisions are load-bearing:
 

@@ -98,9 +98,17 @@ export function readRepoFile(path: string): string {
   return readFileSync(path, "utf8");
 }
 
+// Share read-only trees across contracts. Compare contents so edits during
+// watch runs, including same-size replacements, are visible immediately.
+const yamlCache = new Map<string, { text: string; parsed: YamlNode }>();
+
 export function loadYaml(path: string): YamlNode {
-  const parsed: unknown = Bun.YAML.parse(readRepoFile(path));
-  return parsed as YamlNode;
+  const text = readRepoFile(path);
+  const cached = yamlCache.get(path);
+  if (cached?.text === text) return cached.parsed;
+  const parsed = Bun.YAML.parse(text) as YamlNode;
+  yamlCache.set(path, { text, parsed });
+  return parsed;
 }
 
 export function isRecordNode(node: YamlNode | undefined): node is YamlRecord {
