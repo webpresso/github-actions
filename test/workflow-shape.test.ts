@@ -15,7 +15,6 @@ import {
   CANONICAL_PIN_WORKFLOW,
   EXACT_SEMVER_RE,
   FULL_SHA_USES_RE,
-  NODE_BIN,
   NON_TOOLCHAIN_WORKFLOWS,
   README_PATH,
   REMOTE_WAIT_FOR_CHECKS_PREFIX,
@@ -69,8 +68,13 @@ const DEPLOY_WORKFLOWS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 function usesOfStep(step: YamlRecord): string | undefined {
-  const value = step["uses"];
-  return typeof value === "string" ? value : undefined;
+  return digString(step, "uses");
+}
+
+function stepScript(step: Record<string, unknown> | undefined): string {
+  const script = step?.["run"];
+  if (typeof script !== "string" || !script) throw new Error("Missing workflow step script");
+  return script;
 }
 
 function stepUses(path: string): readonly string[] {
@@ -127,8 +131,7 @@ describe("deploy workflow bootstrap contract", () => {
       const checkout = allSteps(workflow).find(
         (step) => usesOfStep(step) === "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
       );
-      expect(checkout, path).toBeDefined();
-      expect(dig(checkout, "with", "ref")).toBe("${{ inputs.checkout_ref || github.sha }}");
+      expect(digString(checkout, "with", "ref"), path).toStartWith("${{ inputs.checkout_ref ||");
       expect(dig(workflow, "jobs", jobName, "environment")).toBe(
         "${{ inputs.github_environment }}",
       );
@@ -246,7 +249,7 @@ describe("secret-sink boundary", () => {
       const rollback = findStepById(workflow, "rollback");
       const failureGate = findStepById(workflow, "smoke_failure");
 
-      expect(deploy, path).toBeDefined();
+      expect(dig(deploy, "env", "DEPLOY_COMMAND"), path).toBe("${{ inputs.deploy_command }}");
       expect(smoke?.["continue-on-error"], path).toBe(true);
       expect(digString(rollback, "if")).toInclude("steps.deploy.outcome == 'success'");
       expect(digString(rollback, "if")).toInclude("steps.smoke.outcome == 'failure'");
@@ -376,7 +379,7 @@ describe("shared toolchain wiring", () => {
     );
     expect(dig(setupNode, "with", "node-version")).toBe("${{ inputs.node-version }}");
     expect(dig(setupNode, "with", "package-manager-cache")).toBe(false);
-    expect(dig(setupNode, "with", "cache")).toBeUndefined();
+    expect(dig(setupNode, "with", "cache")).toBe(undefined);
 
     const setupBun = steps.find(
       (step) => usesOfStep(step) === "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
@@ -400,7 +403,6 @@ describe("shared toolchain wiring", () => {
         usesOfStep(step) === "voidzero-dev/setup-vp@49c3e4e92c52e7f8392712a9267bbe71c5ab30e5",
     );
 
-    expect(setupVp).toBeDefined();
     expect(digString(setupVp, "if")).toBe("${{ steps.resolve_vp.outputs.found != 'true' }}");
     expect(dig(setupVp, "env", "BUN_CONFIG_REGISTRY")).toBe("https://registry.npmjs.org/");
     expect(dig(setupVp, "with", "run-install")).toBe(false);
@@ -629,13 +631,12 @@ describe("login-only wp caller surface", () => {
     const liveSetup = stepsOf(liveSkip).find(
       (step) => step["uses"] === "./.github/actions/setup-wp",
     );
-    expect(String(dig(liveSetup, "with", "version"))).toBe(fallback);
+    expect(digString(liveSetup, "with", "version")).toBe(fallback);
   });
 
   it("every wp workflow declares an optional wp_entitlement secret", () => {
     for (const path of SETUP_WP_WORKFLOWS) {
       const secret = dig(workflowCallSecrets(loadYaml(path)), WP_ENTITLEMENT_SECRET);
-      expect(secret, path).toBeDefined();
       expect(dig(secret, "required"), path).toBe(false);
     }
   });
@@ -667,7 +668,7 @@ describe("login-only wp caller surface", () => {
   it("id-token: write is granted on exactly the jobs that install wp", () => {
     for (const path of workflowPaths()) {
       const workflow = loadYaml(path);
-      expect(dig(workflow, "permissions", "id-token"), path).toBeUndefined();
+      expect(dig(workflow, "permissions", "id-token"), path).toBe(undefined);
       for (const [name, job] of Object.entries(asRecord(dig(workflow, "jobs"), "jobs"))) {
         const installsWp = stepsOf(job).some((step) => {
           const uses = usesOfStep(step);
@@ -735,9 +736,7 @@ describe("login-only wp caller surface", () => {
     );
     expect(dig(scannerResolve, "env", "GITLEAKS_VERSION")).toBe("8.30.1");
     expect(dig(scannerResolve, "env", "TRUFFLEHOG_VERSION")).toBe("3.100.1");
-    expect(String(dig(scannerResolve, "run"))).toInclude(
-      "${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}",
-    );
+    expect(stepScript(scannerResolve)).toInclude("${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}");
 
     // A failed scan must fail the `security` check, not skip it: a skipped
     // required check passes branch protection.
@@ -748,12 +747,12 @@ describe("login-only wp caller surface", () => {
     const [guard] = stepsOf(security);
     expect(dig(guard, "if")).toBe("${{ needs.scan.result != 'success' }}");
     expect(dig(guard, "env", "SCAN_RESULT")).toBe("${{ needs.scan.result }}");
-    expect(String(dig(guard, "run"))).toInclude("exit 1");
+    expect(stepScript(guard)).toInclude("exit 1");
   });
 
   it("the security scan guard fails for every scan result but success", () => {
     const [guard] = stepsOf(asRecord(dig(loadYaml(WORKFLOW_SECURITY), "jobs"), "jobs")["security"]);
-    const script = String(dig(guard, "run"));
+    const script = stepScript(guard);
     for (const result of ["failure", "cancelled", "skipped"]) {
       let status = 0;
       let output = "";
@@ -783,8 +782,8 @@ describe("login-only wp caller surface", () => {
     const readme = readRepoFile(README_PATH);
     const bullet = (marker: string): string => {
       const line = readme.split("\n").find((text) => text.includes(marker));
-      expect(line, marker).toBeDefined();
-      return line as string;
+      if (!line) throw new Error(`Missing README entry: ${marker}`);
+      return line;
     };
     const environmentBullet = bullet("environment secret named `WP_ENTITLEMENT`");
     const repositoryBullet = bullet("short-lived repository secret");
@@ -918,14 +917,14 @@ describe("toolchain exceptions", () => {
     expect(
       dig(workflow, "permissions", "pull-requests"),
       "read-only gate needs no write scope",
-    ).toBeUndefined();
+    ).toBe(undefined);
 
     const job = dig(workflow, "jobs", "contract-tests");
-    expect(job, "expected a `contract-tests` job").toBeDefined();
     const commands = stepsOf(job)
       .map((step) => step["run"])
       .filter((value): value is string => typeof value === "string");
     expect(commands).toContain("bun test");
+    expect(commands).toContain("go -C test/forgejo test -mod=readonly -count=1 ./...");
 
     // Deliberately excluded from the shared-toolchain invariant above: this
     // gate runs the repo's own contract suite and is never called by a
@@ -945,25 +944,24 @@ describe("toolchain exceptions", () => {
   // and NO id-token, and leaves the job signed out and unchanged.
   it("self-test.yml proves the setup-wp live install and skip path without an id-token", () => {
     const workflow = loadYaml(WORKFLOW_SELF_TEST);
-    expect(dig(workflow, "permissions", "id-token")).toBeUndefined();
+    expect(dig(workflow, "permissions", "id-token")).toBe(undefined);
 
     const job = dig(workflow, "jobs", "setup-wp-live-skip");
-    expect(job, "expected a `setup-wp-live-skip` job").toBeDefined();
     expect(dig(job, "needs")).toBe("contract-tests");
     expect(dig(job, "permissions")).toStrictEqual({ contents: "read" });
 
     const steps = stepsOf(job);
-    const checkout = steps.find((step) => String(step["uses"]).startsWith("actions/checkout@"));
+    const checkout = steps.find((step) => usesOfStep(step)?.startsWith("actions/checkout@"));
     expect(dig(checkout, "with", "persist-credentials")).toBe(false);
     const setup = steps.find((step) => step["uses"] === "./.github/actions/setup-wp");
-    expect(setup, "the job must run the in-repo action").toBeDefined();
+    if (!setup) throw new Error("The job must run the in-repo action");
     expect(digString(setup, "with", "version")).toBe(setupWpVersionDefault());
     expect(digString(setup, "with", "auth")).toBe("none");
-    expect(dig(setup, "with", "entitlement")).toBeUndefined();
+    expect(dig(setup, "with", "entitlement")).toBe(undefined);
 
     const assertion = steps
-      .slice(steps.indexOf(setup as YamlRecord) + 1)
-      .map((step) => step["run"])
+      .slice(steps.indexOf(setup) + 1)
+      .map((step) => digString(step, "run"))
       .join("\n");
     expect(assertion).toInclude("command -v wp");
     expect(assertion).toInclude("WP_INSTALL_DIR");
@@ -974,24 +972,23 @@ describe("toolchain exceptions", () => {
   it("self-test.yml resolves the reusable workflows' setup-wp pin at the default release", () => {
     const workflow = loadYaml(WORKFLOW_SELF_TEST);
     const job = dig(workflow, "jobs", SETUP_WP_REMOTE_PIN_JOB);
-    expect(job, `expected a \`${SETUP_WP_REMOTE_PIN_JOB}\` job`).toBeDefined();
     expect(dig(job, "needs")).toBe("contract-tests");
     expect(dig(job, "permissions")).toStrictEqual({ contents: "read" });
 
     const steps = stepsOf(job);
     expect(
-      steps.some((step) => String(step["uses"]).startsWith("actions/checkout@")),
+      steps.some((step) => usesOfStep(step)?.startsWith("actions/checkout@")),
       "the remote form needs no checkout",
     ).toBe(false);
     const setup = steps.find((step) => step["uses"] === SETUP_WP_USES);
-    expect(setup, "the job must run the reusable workflows' exact setup-wp pin").toBeDefined();
-    expect(String(dig(setup, "with", "version"))).toBe(setupWpVersionDefault());
+    if (!setup) throw new Error("Missing the reusable workflows' exact setup-wp pin");
+    expect(digString(setup, "with", "version")).toBe(setupWpVersionDefault());
     expect(digString(setup, "with", "auth")).toBe("none");
-    expect(dig(setup, "with", "entitlement")).toBeUndefined();
+    expect(dig(setup, "with", "entitlement")).toBe(undefined);
 
     const assertion = steps
-      .slice(steps.indexOf(setup as YamlRecord) + 1)
-      .map((step) => step["run"])
+      .slice(steps.indexOf(setup) + 1)
+      .map((step) => digString(step, "run"))
       .join("\n");
     expect(assertion).toInclude("command -v wp");
     expect(assertion).toInclude("WP_INSTALL_DIR");
@@ -1036,8 +1033,8 @@ describe("toolchain exceptions", () => {
         usesOfStep(step) === "voidzero-dev/setup-vp@49c3e4e92c52e7f8392712a9267bbe71c5ab30e5",
     );
     expect(dig(setupVp, "with", "run-install")).toBe(false);
-    expect(dig(setupVp, "with", "version")).toBeUndefined();
-    expect(dig(setupVp, "with", "working-directory")).toBeUndefined();
+    expect(dig(setupVp, "with", "version")).toBe(undefined);
+    expect(dig(setupVp, "with", "working-directory")).toBe(undefined);
 
     expect(dig(seed, "needs")).toBe("contract-tests");
     expect(dig(hit, "needs")).toBe("setup-wp-cache-seed");
@@ -1146,14 +1143,14 @@ describe("changesets-release App token and merge-queue hold", () => {
     }
 
     const validateStep = steps[validateIndex] as YamlRecord;
-    expect(validateStep["if"]).toBeUndefined();
+    expect(validateStep["if"]).toBe(undefined);
     expect(dig(validateStep, "env")).toStrictEqual({
       APP_ID: "${{ inputs.github_app_id }}",
       APP_PRIVATE_KEY: "${{ secrets.github_app_private_key }}",
       MERGE_QUEUE_TOKEN: "${{ secrets.merge_queue_token }}",
     });
 
-    const validateRun = String(dig(validateStep, "run"));
+    const validateRun = stepScript(validateStep);
     let validateStatus = 0;
     let validateStdout = "";
     const outDir = makeTempDir("app-creds-");
@@ -1223,7 +1220,7 @@ describe("changesets-release App token and merge-queue hold", () => {
     expect(digString(appTokenStep, "if")).toBe(
       "${{ steps.app_creds.outputs.has_app_creds == 'true' }}",
     );
-    expect(appTokenStep["continue-on-error"]).toBeUndefined();
+    expect(appTokenStep["continue-on-error"]).toBe(undefined);
     expect(dig(appTokenStep, "with", "client-id")).toBe("${{ inputs.github_app_id }}");
     expect(dig(appTokenStep, "with", "private-key")).toBe("${{ secrets.github_app_private_key }}");
   });
@@ -1279,7 +1276,7 @@ describe("changesets-release App token and merge-queue hold", () => {
       GITHUB_SHA: "${{ github.sha }}",
     });
 
-    const holdRun = String(dig(holdStep, "run"));
+    const holdRun = stepScript(holdStep);
     expect(holdRun).not.toInclude("${{");
 
     const programs = extractHeredocs(readRepoFile(WORKFLOW_RELEASE));
@@ -1316,7 +1313,7 @@ describe("changesets-release App token and merge-queue hold", () => {
     );
 
     const publishResultStep = steps[publishResultIndex] as YamlRecord;
-    expect(publishResultStep["if"]).toBeUndefined();
+    expect(publishResultStep["if"]).toBe(undefined);
     expect(digString(publishResultStep, "run")).toInclude("published=false");
     expect(digString(publishResultStep, "run")).toInclude("should_deploy=false");
   });
@@ -1697,8 +1694,7 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
         step !== null &&
         (step as Record<string, unknown>)["name"] === "Probe in-cluster CI cache",
     ) as Record<string, unknown> | undefined;
-    expect(probeStep).toBeDefined();
-    const probeScript = String(probeStep?.["run"] ?? "");
+    const probeScript = stepScript(probeStep);
 
     const runProbe = (env: Record<string, string>, mockBinSetup = "") => {
       const dir = makeTempDir("gha-ci-cache-probe-");
@@ -1764,9 +1760,8 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
         step !== null &&
         (step as Record<string, unknown>)["name"] === "Configure Bun install cache",
     ) as Record<string, unknown> | undefined;
-    expect(cacheStep).toBeDefined();
     expect(cacheStep?.["id"]).toBe("bun_cache");
-    const cacheScript = String(cacheStep?.["run"] ?? "");
+    const cacheScript = stepScript(cacheStep);
     expect(cacheScript).toInclude("/home/runner/_work/_bun-cache");
     expect(cacheScript).toInclude("WP_CI_BUN_CACHE_DIR");
     expect(cacheScript).toInclude("BUN_INSTALL_CACHE_DIR");
@@ -1875,8 +1870,7 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       },
     ) => {
       const step = steps.find((candidate) => candidate["id"] === stepId);
-      expect(step, stepId).toBeDefined();
-      const script = String(step?.["run"] ?? "");
+      const script = stepScript(step);
       const dir = makeTempDir(`gha-resolve-${stepId}-`);
       const pathFile = join(dir, "github_path");
       const outFile = join(dir, "github_output");
@@ -1960,10 +1954,8 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     const steps = stepsOf(dig(action, "runs"));
     const resolveStep = steps.find((candidate) => candidate["id"] === "resolve_vp");
     const assertStep = steps.find((candidate) => candidate["id"] === "assert_vp");
-    expect(resolveStep).toBeDefined();
-    expect(assertStep).toBeDefined();
-    const resolveScript = String(resolveStep?.["run"] ?? "");
-    const assertScript = String(assertStep?.["run"] ?? "");
+    const resolveScript = stepScript(resolveStep);
+    const assertScript = stepScript(assertStep);
 
     const makeStubVp = (versionOutput: string): string => {
       const dir = makeTempDir("gha-stub-vp-");
@@ -2114,7 +2106,6 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
       const toolchainStep = allSteps(workflow).find((step) =>
         isToolchainUses(usesOfStep(step) ?? ""),
       );
-      expect(toolchainStep, path).toBeDefined();
       expect(dig(toolchainStep, "with", "node-version"), path).toBe("${{ inputs.node_version }}");
       expect(dig(toolchainStep, "with", "bun-version"), path).toBe("${{ inputs.bun_version }}");
     }
@@ -2135,9 +2126,9 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
   it("maintains the v1 and v2 floating major tags safely via update-major-tag.yml and self-test.yml", () => {
     const updateWorkflow = loadYaml(WORKFLOW_UPDATE_MAJOR_TAG);
     const on = onSection(updateWorkflow);
-    expect(on["workflow_run"]).toBeUndefined();
+    expect(on["workflow_run"]).toBe(undefined);
     expect(dig(on, "push", "tags")).toStrictEqual(["v1.*.*", "v2.*.*"]);
-    expect(on["workflow_dispatch"]).toBeDefined();
+    expect(dig(on, "workflow_dispatch", "inputs", "major_tag", "default")).toBe("v2");
     expect(dig(updateWorkflow, "permissions")).toStrictEqual({ contents: "read" });
 
     const job = dig(updateWorkflow, "jobs", "update-major-tag");
@@ -2154,7 +2145,6 @@ describe("setup-webpresso-toolchain in-cluster cache probe & preview verify guar
     const selfTestJobs = asRecord(dig(selfTest, "jobs"), "self-test jobs");
     const gateJobs = Object.keys(selfTestJobs).filter((name) => name !== "update-v2-tag");
     const postGreen = selfTestJobs["update-v2-tag"];
-    expect(postGreen, "self-test.yml update-v2-tag job").toBeDefined();
     expect(dig(postGreen, "needs")).toStrictEqual(gateJobs);
     expect(dig(postGreen, "if")).toBe(
       "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",

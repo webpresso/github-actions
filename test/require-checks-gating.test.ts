@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   FULL_SHA_USES_RE,
   JOB_TIMEOUT_WORKFLOWS,
@@ -48,7 +49,7 @@ function jobOf(path: string, jobName: string): YamlRecord {
 
 function gateStepOf(path: string, jobName: string): YamlRecord {
   const first = stepsOf(jobOf(path, jobName))[0];
-  expect(first, `${path} ${jobName} has no steps`).toBeDefined();
+  expect(first?.["id"], `${path} ${jobName} gate`).toBe("require_checks");
   return first as YamlRecord;
 }
 
@@ -86,14 +87,14 @@ describe("require_checks gate placement", () => {
     for (const [path, jobName] of REQUIRE_CHECKS_WORKFLOWS) {
       const steps = stepsOf(jobOf(path, jobName));
       const gateIndex = steps.findIndex((step) =>
-        WAIT_FOR_CHECKS_USES_RE.test(String(step["uses"] ?? "")),
+        WAIT_FOR_CHECKS_USES_RE.test(digString(step, "uses") ?? ""),
       );
       expect(gateIndex, path).toBe(0);
 
       // A checkout must exist and must come later -- otherwise "first step"
       // would be trivially true for a job that never checks anything out.
       const checkoutIndex = steps.findIndex((step) =>
-        String(step["uses"] ?? "").startsWith("actions/checkout@"),
+        digString(step, "uses")?.startsWith("actions/checkout@"),
       );
       expect(checkoutIndex, `${path} has no checkout to precede`).toBeGreaterThan(gateIndex);
 
@@ -202,9 +203,32 @@ describe("require_checks gate wiring", () => {
       [WORKFLOW_PREVIEW, "preview"],
       [WORKFLOW_PRODUCTION, "production"],
     ] as const) {
-      expect(dig(gateStepOf(path, jobName), "with", "ref"), path).toBe(
-        "${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}",
+      const steps = stepsOf(jobOf(path, jobName));
+      const checkout = steps.find((step) =>
+        digString(step, "uses")?.startsWith("actions/checkout@"),
       );
+      const ref = dig(gateStepOf(path, jobName), "with", "ref");
+      expect(ref, path).toBe(
+        "${{ inputs.checkout_ref || (inputs.require_checks != '' && github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}",
+      );
+      expect(dig(checkout, "with", "ref"), path).toBe(ref);
+      const guard = steps[1];
+      expect(dig(guard, "if"), path).toBe(
+        "${{ inputs.require_checks != '' && inputs.checkout_ref != '' }}",
+      );
+      expect(dig(guard, "env", "CHECKOUT_REF"), path).toBe("${{ inputs.checkout_ref }}");
+      const script = digString(guard, "run");
+      if (!script) throw new Error(`Missing checkout guard in ${path}`);
+      for (const [value, status] of [
+        ["a".repeat(40), 0],
+        ["main", 1],
+        ["f".repeat(39), 1],
+      ] as const) {
+        const result = spawnSync("bash", ["-c", script], {
+          env: { CHECKOUT_REF: value },
+        });
+        expect(result.status, `${path}: ${value}`).toBe(status);
+      }
     }
   });
 
@@ -212,8 +236,8 @@ describe("require_checks gate wiring", () => {
     // changesets-release.yml has no checkout_ref input, so the commit under
     // release is the triggering one and the action's default is exactly right.
     // Restating it would create a second site to drift.
-    expect(workflowCallInputs(loadYaml(WORKFLOW_RELEASE))["checkout_ref"]).toBeUndefined();
-    expect(dig(gateStepOf(WORKFLOW_RELEASE, "release"), "with", "ref")).toBeUndefined();
+    expect(workflowCallInputs(loadYaml(WORKFLOW_RELEASE))["checkout_ref"]).toBe(undefined);
+    expect(dig(gateStepOf(WORKFLOW_RELEASE, "release"), "with", "ref")).toBe(undefined);
   });
 });
 
@@ -239,7 +263,7 @@ describe("job timeout bounds", () => {
     // Kept out on purpose: preview lanes are the short-lived ones and no
     // unbounded-hang incident motivated a bound there. Asserted so the absence
     // reads as a decision rather than an oversight.
-    expect(workflowCallInputs(loadYaml(WORKFLOW_PREVIEW))["job_timeout_minutes"]).toBeUndefined();
-    expect(dig(jobOf(WORKFLOW_PREVIEW, "preview"), "timeout-minutes")).toBeUndefined();
+    expect(workflowCallInputs(loadYaml(WORKFLOW_PREVIEW))["job_timeout_minutes"]).toBe(undefined);
+    expect(dig(jobOf(WORKFLOW_PREVIEW, "preview"), "timeout-minutes")).toBe(undefined);
   });
 });

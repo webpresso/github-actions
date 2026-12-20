@@ -1,7 +1,6 @@
 name: Reusable Webpresso security
 
-# Forgejo v15 expandReusableWorkflow only propagates top-level enable-openid-connect into expanded jobs.
-enable-openid-connect: true
+# GitHub only: Forgejo 17 would also grant OIDC to the scan job.
 
 on:
   workflow_call:

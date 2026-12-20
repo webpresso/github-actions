@@ -1,0 +1,1379 @@
+name: Self-test
+
+# This repository ships reusable workflows and composite actions; its contract
+# tests treat that YAML as data. Until this workflow existed the suites ran
+# only when a developer remembered two undocumented local commands, so a broken
+# contract could merge unnoticed. This is the gate that makes them binding.
+#
+# One toolchain, one command. The suite runs under `bun test` with zero npm
+# dependencies (`Bun.YAML` is built in; the root package.json is only a
+# private workspace marker for `wp format`). Extracted embedded scripts run
+# under `bun` (matching workflow runtime), while `node --check` is reserved
+# only for pre-toolchain fallback scripts that run before `setup-bun`.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      # Structural contracts over the workflow/action YAML (pins, permissions,
+      # secret-sink scoping, toolchain wiring) plus behavioral contracts: the
+      # embedded scan scripts are extracted from their heredocs and executed
+      # under node against real git fixtures.
+      - name: Contract tests
+        run: bun test
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5
+        with:
+          go-version-file: test/forgejo/go.mod
+          cache-dependency-path: test/forgejo/go.sum
+
+      - name: Verify reusable workflows with the Forgejo server parser
+        # The YAML inputs live outside the Go module's test result cache.
+        run: go -C test/forgejo test -mod=readonly -count=1 ./...
+
+      - name: Verify default wp_version across all workflows
+        run: |
+          bun -e '
+            import { readFileSync } from "node:fs";
+            const expected = "0.0.27";
+            const workflows = [
+              ".github/workflows/cloudflare-production.yml",
+              ".github/workflows/cloudflare-preview.yml",
+              ".github/workflows/changesets-release.yml",
+              ".github/workflows/webpresso-security.yml",
+            ];
+            for (const file of workflows) {
+              const doc = Bun.YAML.parse(readFileSync(file, "utf8")) as any;
+              const actual = doc?.on?.workflow_call?.inputs?.wp_version?.default;
+              if (actual !== expected) {
+                throw new Error(`${file} wp_version default is ${actual}, expected ${expected}`);
+              }
+            }
+            const selfTest = Bun.YAML.parse(readFileSync(".github/workflows/self-test.yml", "utf8")) as any;
+            const liveSkipStep = (selfTest?.jobs?.["setup-wp-live-skip"]?.steps ?? []).find(
+              (s: any) => s?.uses === "./.github/actions/setup-wp",
+            );
+            if (String(liveSkipStep?.with?.version) !== expected) {
+              throw new Error(`self-test.yml setup-wp-live-skip version is ${liveSkipStep?.with?.version}, expected ${expected}`);
+            }
+            console.log(`All 5 workflow wp_version defaults match ${expected}`);
+          '
+
+      - name: Verify cloudflare-production skip_wp_setup break-glass contract
+        run: |
+          bun - <<'TS'
+          import { execFileSync } from "node:child_process";
+          import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+
+          const expr = (inner: string) => "$" + "{{ " + inner + " }}";
+          const doc = Bun.YAML.parse(readFileSync(".github/workflows/cloudflare-production.yml", "utf8")) as any;
+          const inputs = doc?.on?.workflow_call?.inputs;
+          const skipInput = inputs?.skip_wp_setup;
+          if (!skipInput || skipInput.type !== "boolean" || skipInput.required !== false || skipInput.default !== false) {
+            throw new Error(`skip_wp_setup input contract invalid: ${JSON.stringify(skipInput)}`);
+          }
+          if (typeof skipInput.description !== "string" || skipInput.description.length === 0) {
+            throw new Error("skip_wp_setup input must have a non-empty description");
+          }
+
+          const steps = doc?.jobs?.production?.steps ?? [];
+          const setupWpStep = steps.find(
+            (s: any) => typeof s?.uses === "string" && s.uses.includes("/setup-wp@"),
+          );
+          if (!setupWpStep) {
+            throw new Error("setup-wp step not found in cloudflare-production.yml");
+          }
+          if (setupWpStep.if !== expr("!inputs.skip_wp_setup")) {
+            throw new Error(`setup-wp step must be guarded by '!inputs.skip_wp_setup', got: ${String(setupWpStep.if)}`);
+          }
+
+          const rollbackInput = inputs?.rollback_command;
+          if (!rollbackInput || rollbackInput.default !== "" || rollbackInput.type !== "string") {
+            throw new Error(`rollback_command input contract changed: ${JSON.stringify(rollbackInput)}`);
+          }
+          const deployOutput = doc?.on?.workflow_call?.outputs?.deploy_outputs;
+          if (deployOutput?.value !== expr("jobs.production.outputs.deploy_outputs")) {
+            throw new Error(`workflow_call.outputs.deploy_outputs invalid: ${JSON.stringify(deployOutput)}`);
+          }
+          if (doc?.jobs?.production?.outputs?.deploy_outputs !== expr("steps.deploy.outputs.deploy_outputs")) {
+            throw new Error("jobs.production.outputs.deploy_outputs invalid");
+          }
+
+          const secretConfigStep = steps.find((s: any) => s?.id === "secret_config");
+          const deployStep = steps.find((s: any) => s?.id === "deploy");
+          const rollbackStep = steps.find((s: any) => s?.id === "rollback");
+          if (!secretConfigStep || !deployStep || !rollbackStep) {
+            throw new Error("secret_config, deploy, and rollback steps must exist");
+          }
+          if (
+            !String(rollbackStep.if ?? "").includes("inputs.rollback_command != ''") ||
+            rollbackStep?.env?.RELEASE_ID !== expr("steps.deploy.outputs.release_id")
+          ) {
+            throw new Error("rollback step contract changed");
+          }
+
+          const dir = mkdtempSync(join(tmpdir(), "cf-prod-skip-wp-"));
+          try {
+            const repoDir = join(dir, "repo");
+            const binDir = join(dir, "bin");
+            const outFile = join(dir, "github-output");
+            const logFile = join(dir, "calls.log");
+            mkdirSync(join(repoDir, ".webpresso"), { recursive: true });
+            mkdirSync(binDir, { recursive: true });
+            writeFileSync(
+              join(repoDir, ".webpresso", "secrets.config.json"),
+              JSON.stringify({
+                schemaVersion: 1,
+                providers: { doppler_main: { type: "doppler", project: "webpresso-api" } },
+                profiles: { prd: { provider: "doppler_main", environment: "prd" } },
+                sinks: { "deploy-wrangler": { allowedOps: ["run"] } },
+              }),
+            );
+            writeFileSync(outFile, "");
+            writeFileSync(
+              join(binDir, "doppler"),
+              [
+                "#!/usr/bin/env bash",
+                `printf 'doppler:%s\\n' "$*" >> "${logFile}"`,
+                'if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "download" ]; then',
+                '  if [ "${DOPPLER_DOWNLOAD_FAIL:-}" = "1" ]; then echo "download failed" >&2; exit 1; fi',
+                "  cat <<'JSON'",
+                JSON.stringify({ API_KEY: "secret-alpha", MULTILINE: "line-one\nline-two", EMPTY: "" }),
+                "JSON",
+                "  exit 0",
+                "fi",
+                'while [ "$#" -gt 0 ]; do',
+                '  if [ "$1" = "--" ]; then shift; exec "$@"; fi',
+                "  shift",
+                "done",
+              ].join("\n") + "\n",
+              { mode: 0o755 },
+            );
+            writeFileSync(
+              join(binDir, "wp"),
+              `#!/usr/bin/env bash\nprintf 'wp:%s\\n' "$*" >> "${logFile}"\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\n`,
+              { mode: 0o755 },
+            );
+
+            execFileSync("bash", ["-c", String(secretConfigStep.run)], {
+              cwd: repoDir,
+              env: {
+                ...process.env,
+                SECRET_PROFILE: "prd",
+                SECRET_SINK: "deploy-wrangler",
+                GITHUB_OUTPUT: outFile,
+              },
+            });
+            const secretOutputs = Object.fromEntries(
+              readFileSync(outFile, "utf8")
+                .trim()
+                .split("\n")
+                .map((l) => l.split("=")),
+            );
+            if (secretOutputs.doppler_project !== "webpresso-api" || secretOutputs.doppler_config !== "prd") {
+              throw new Error(`secret_config outputs unexpected: ${JSON.stringify(secretOutputs)}`);
+            }
+
+            writeFileSync(logFile, "");
+            const deployStdout = execFileSync("bash", ["-c", String(deployStep.run)], {
+              encoding: "utf8",
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "true",
+                DEPLOY_COMMAND: "echo deployed",
+              },
+            });
+            const rollbackStdout = execFileSync("bash", ["-c", String(rollbackStep.run)], {
+              encoding: "utf8",
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "true",
+                RELEASE_ID: "rel-123",
+                ROLLBACK_COMMAND: "echo rolled-back",
+              },
+            });
+            for (const [label, out, marker] of [
+              ["deploy", deployStdout, "deployed"],
+              ["rollback", rollbackStdout, "rolled-back"],
+            ] as const) {
+              for (const expectedMask of ["::add-mask::secret-alpha", "::add-mask::line-one", "::add-mask::line-two"]) {
+                const maskIdx = out.indexOf(expectedMask);
+                const runIdx = out.indexOf(marker);
+                if (maskIdx === -1 || runIdx === -1 || maskIdx > runIdx) {
+                  throw new Error(`Expected ${expectedMask} before '${marker}' in ${label} stdout:\n${out}`);
+                }
+              }
+              if (out.includes("::add-mask::\n")) {
+                throw new Error(`Unexpected empty ::add-mask:: line in ${label} stdout`);
+              }
+            }
+            const skipLogs = readFileSync(logFile, "utf8").trim().split("\n");
+            if (
+              skipLogs.length !== 4 ||
+              skipLogs[0] !== "doppler:secrets download --no-file --format json --project webpresso-api --config prd" ||
+              !skipLogs[1]?.startsWith("doppler:run --project webpresso-api --config prd --") ||
+              skipLogs[2] !== "doppler:secrets download --no-file --format json --project webpresso-api --config prd" ||
+              !skipLogs[3]?.startsWith("doppler:run --project webpresso-api --config prd --")
+            ) {
+              throw new Error(`Expected doppler secrets download + doppler run for deploy and rollback when skip_wp_setup=true, got: ${JSON.stringify(skipLogs)}`);
+            }
+
+            // Download failure must fail closed and never invoke doppler run
+            for (const [label, stepRun, extraEnv] of [
+              ["deploy", String(deployStep.run), { DEPLOY_COMMAND: "echo should-not-run" }],
+              ["rollback", String(rollbackStep.run), { RELEASE_ID: "rel-123", ROLLBACK_COMMAND: "echo should-not-run" }],
+            ] as const) {
+              writeFileSync(logFile, "");
+              let dlFailed = false;
+              try {
+                execFileSync("bash", ["-c", stepRun], {
+                  env: {
+                    PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                    DOPPLER_TOKEN: "dp.st.test",
+                    DOPPLER_PROJECT: secretOutputs.doppler_project,
+                    DOPPLER_CONFIG: secretOutputs.doppler_config,
+                    SECRET_MANAGER: secretOutputs.manager,
+                    SECRET_SINK: "deploy-wrangler",
+                    SECRET_PROFILE: "prd",
+                    SKIP_WP_SETUP: "true",
+                    DOPPLER_DOWNLOAD_FAIL: "1",
+                    ...extraEnv,
+                  },
+                  stdio: "pipe",
+                });
+              } catch {
+                dlFailed = true;
+              }
+              if (!dlFailed) {
+                throw new Error(`Expected ${label} to fail closed when doppler secrets download fails`);
+              }
+              const failLogs = readFileSync(logFile, "utf8").trim();
+              if (failLogs.includes("doppler:run")) {
+                throw new Error(`${label} invoked doppler run after doppler secrets download failure`);
+              }
+            }
+
+            writeFileSync(logFile, "");
+            execFileSync("bash", ["-c", String(deployStep.run)], {
+              env: {
+                PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                DOPPLER_TOKEN: "dp.st.test",
+                DOPPLER_PROJECT: secretOutputs.doppler_project,
+                DOPPLER_CONFIG: secretOutputs.doppler_config,
+                SECRET_MANAGER: secretOutputs.manager,
+                SECRET_SINK: "deploy-wrangler",
+                SECRET_PROFILE: "prd",
+                SKIP_WP_SETUP: "false",
+                DEPLOY_COMMAND: "echo deployed",
+              },
+            });
+            const defaultLogs = readFileSync(logFile, "utf8").trim().split("\n");
+            if (defaultLogs.length !== 1 || !defaultLogs[0]?.startsWith("wp:secrets run --sink deploy-wrangler --profile prd --")) {
+              throw new Error(`Expected wp secrets run when skip_wp_setup=false, got: ${JSON.stringify(defaultLogs)}`);
+            }
+
+            for (const badEnv of [
+              { SECRET_MANAGER: "infisical", DOPPLER_PROJECT: "webpresso-api", DOPPLER_CONFIG: "prd" },
+              { SECRET_MANAGER: "doppler", DOPPLER_PROJECT: "", DOPPLER_CONFIG: "prd" },
+              { SECRET_MANAGER: "doppler", DOPPLER_PROJECT: "webpresso-api", DOPPLER_CONFIG: "" },
+            ]) {
+              let failed = false;
+              try {
+                execFileSync("bash", ["-c", String(deployStep.run)], {
+                  env: {
+                    PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                    DOPPLER_TOKEN: "dp.st.test",
+                    SECRET_SINK: "deploy-wrangler",
+                    SECRET_PROFILE: "prd",
+                    SKIP_WP_SETUP: "true",
+                    DEPLOY_COMMAND: "echo should-not-run",
+                    ...badEnv,
+                  },
+                  stdio: "pipe",
+                });
+              } catch {
+                failed = true;
+              }
+              if (!failed) {
+                throw new Error(`Expected fail-closed for ${JSON.stringify(badEnv)}`);
+              }
+            }
+
+            console.log("Verified cloudflare-production skip_wp_setup break-glass contract");
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+          TS
+
+      # Static workflow security analysis (artipacked, excessive-permissions,
+      # template-injection, ref-version-mismatch, unpinned-uses). Runs the
+      # pinned SHA-256 release binary directly without requiring Docker.
+      - name: Run zizmor on .github
+        env:
+          ZIZMOR_VERSION: "1.28.0"
+          ZIZMOR_SHA256: "e87b67160194884e375a46a12c57ccc904f762b53845f254fab7f17d98809c09"
+          GH_TOKEN: ${{ !contains(github.api_url, '/api/v1') && github.token || '' }}
+        run: |
+          set -euo pipefail
+          zizmor_bin=""
+          baked_candidates=()
+          if command -v zizmor >/dev/null 2>&1; then
+            baked_candidates+=("$(dirname "$(command -v zizmor)")")
+          fi
+          baked_candidates+=("${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}/zizmor/${ZIZMOR_VERSION}/bin")
+          for bin_dir in "${baked_candidates[@]}"; do
+            if [ ! -x "${bin_dir}/zizmor" ]; then
+              continue
+            fi
+            version="$("${bin_dir}/zizmor" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+            if [ "${version}" = "${ZIZMOR_VERSION}" ]; then
+              zizmor_bin="${bin_dir}/zizmor"
+              if [ "${PATH%%:*}" != "${bin_dir}" ] && [ -n "${GITHUB_PATH:-}" ]; then
+                printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+              fi
+              break
+            fi
+          done
+          if [ -z "${zizmor_bin}" ]; then
+            curl -sSL --fail-with-body --retry 4 --retry-delay 2 -o "${RUNNER_TEMP}/zizmor.tar.gz" \
+              "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+            echo "${ZIZMOR_SHA256}  ${RUNNER_TEMP}/zizmor.tar.gz" | sha256sum -c -
+            tar -xzf "${RUNNER_TEMP}/zizmor.tar.gz" -C "${RUNNER_TEMP}" zizmor
+            zizmor_bin="${RUNNER_TEMP}/zizmor"
+          fi
+          if [[ "${GITHUB_API_URL:-}" == */api/v1 ]]; then
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ZIZMOR_GITHUB_TOKEN \
+              "${zizmor_bin}" --offline --persona=regular --format=github -- .github
+          else
+            "${zizmor_bin}" --persona=regular --format=github -- .github
+          fi
+
+  # setup-vp falls back to the moving latest release for an unresolved catalog.
+  # Capture that value in its own job so the fixed valid routes can prove they
+  # did not silently take the same fallback.
+  setup-vp-fallback:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write unresolved catalog fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "private": true,
+            "packageManager": "bun@1.4.4",
+            "devDependencies": {
+              "vite-plus": "catalog:missing"
+            }
+          }
+          JSON
+          cat > bunfig.toml <<'TOML'
+          [catalogs.vp]
+          vite-plus = "0.1.1"
+          TOML
+          cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "catalog:missing"
+                }
+              }
+            },
+            "packages": {}
+          }
+          JSON
+
+      - uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+
+      - id: version
+        name: Capture fallback Vite+ version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(vp --version | sed -nE 's/.*v([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1)"
+          if [[ -z "${version}" ]]; then
+            echo "::error::could not parse fallback Vite+ version"
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+  # These hosted runner cases exercise the public composite consumers use. The
+  # fixture matrix is deliberately non-default: a success must come from the
+  # caller manifest/catalog + lockfile, not setup-vp's latest fallback.
+  setup-vp-resolution:
+    needs: setup-vp-fallback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fixture: manifest-range
+            expected_version: "0.1.0"
+          - fixture: named-catalog
+            expected_version: "0.1.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write caller fixture
+        shell: bash
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "private": true,
+            "packageManager": "bun@1.4.4",
+            "devDependencies": {
+              "vite-plus": "PLACEHOLDER"
+            }
+          }
+          JSON
+
+          case "${FIXTURE}" in
+            manifest-range)
+              sed -i.bak 's/PLACEHOLDER/^0.1.0/' package.json
+              rm package.json.bak
+              cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "^0.1.0"
+                }
+              }
+            },
+            "packages": {
+              "vite-plus": ["vite-plus@0.1.0", "", {}, "sha512-fixture"]
+            }
+          }
+          JSON
+              ;;
+            named-catalog)
+              sed -i.bak 's/PLACEHOLDER/catalog:vp/' package.json
+              rm package.json.bak
+              cat > bunfig.toml <<'TOML'
+          [catalogs.vp]
+          vite-plus = "0.1.1"
+          TOML
+              cat > bun.lock <<'JSON'
+          {
+            "lockfileVersion": 1,
+            "workspaces": {
+              "": {
+                "devDependencies": {
+                  "vite-plus": "catalog:vp"
+                }
+              }
+            },
+            "packages": {
+              "vite-plus": ["vite-plus@0.1.1", "", {}, "sha512-fixture"]
+            }
+          }
+          JSON
+              ;;
+            *)
+              echo "::error::unknown fixture ${FIXTURE}"
+              exit 1
+              ;;
+          esac
+
+      - id: toolchain
+        uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+
+      - name: Assert setup-vp resolution outcome
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ matrix.expected_version }}
+          FALLBACK_VERSION: ${{ needs.setup-vp-fallback.outputs.version }}
+          FIXTURE: ${{ matrix.fixture }}
+          OUTCOME: ${{ steps.toolchain.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${OUTCOME}" != "success" ]]; then
+            echo "::error::setup-vp failed ${FIXTURE}: ${OUTCOME}"
+            exit 1
+          fi
+          if [[ -z "${FALLBACK_VERSION}" || "${EXPECTED_VERSION}" == "${FALLBACK_VERSION}" ]]; then
+            echo "::error::${FIXTURE} does not differ from the captured fallback ${FALLBACK_VERSION}"
+            exit 1
+          fi
+          actual="$(vp --version)"
+          if [[ "${actual}" != *"${EXPECTED_VERSION}"* ]]; then
+            echo "::error::expected ${FIXTURE} to resolve ${EXPECTED_VERSION}, got ${actual}"
+            exit 1
+          fi
+
+  # A partial cache entry is reseeded from the public release, then transferred
+  # to a fresh runner. The hit job has no seed-job PATH or env state to reuse.
+  setup-wp-cache-seed:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WP_VERSION: "0.0.27"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure writable runner cache
+        shell: bash
+        run: echo "RUNNER_TOOL_CACHE=${RUNNER_TEMP}/setup-wp-tool-cache" >> "${GITHUB_ENV}"
+
+      - name: Create a partial cache entry
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
+          legacy="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/wp"
+          mkdir -p "$(dirname "${expected}")"
+          printf '#!/bin/sh\nprintf "WP_PARTIAL_CACHE_POISON\\n" >&2\nexit 42\n' > "${expected}"
+          printf '#!/bin/sh\nprintf "WP_PARTIAL_CACHE_POISON\\n" >&2\nexit 42\n' > "${legacy}"
+          chmod 0644 "${expected}" "${legacy}"
+          if [[ -x "${expected}" || -x "${legacy}" ]]; then
+            echo "::error::partial fixture is unexpectedly executable"
+            exit 1
+          fi
+          # Simulate a Kubernetes/ARC runner where ~/.local/share is 0775 (group-writable):
+          # setup-wp must provision a private 0700 WP_STATE_ROOT under sticky /tmp so
+          # compiled wp's TS7 worker does not panic on a non-sticky writable ancestor.
+          xdg_dir="${RUNNER_TEMP}/xdg-data-0775"
+          mkdir -p "${xdg_dir}"
+          chmod 0775 "${xdg_dir}"
+          echo "XDG_DATA_HOME=${xdg_dir}" >> "${GITHUB_ENV}"
+
+      - uses: ./.github/actions/setup-wp
+        with:
+          version: ${{ env.WP_VERSION }}
+          auth: none
+
+      - name: Verify reseed and archive the exact cache subtree
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          cache_root="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}"
+          expected="${cache_root}/bin/wp"
+          if [[ ! -x "${expected}" ]]; then
+            echo "::error::setup-wp did not safely reseed ${expected}"
+            exit 1
+          fi
+          if [[ -e "${cache_root}/wp" ]]; then
+            echo "::error::setup-wp left stale legacy flat file ${cache_root}/wp behind after atomic reseed"
+            exit 1
+          fi
+          if grep -q "WP_PARTIAL_CACHE_POISON" "${expected}"; then
+            echo "::error::setup-wp did not replace the partial cache payload"
+            exit 1
+          fi
+          for required in "${cache_root}/manifest.json" "${cache_root}/package-root/package.json" "${cache_root}/wp.sha256"; do
+            if [[ ! -f "${required}" ]]; then
+              echo "::error::setup-wp did not seed ${required}"
+              exit 1
+            fi
+          done
+          "${expected}" --help >/dev/null
+
+          # Prove compiled wp resolves its sibling runtime assets (TS7 worker +
+          # package-root) end-to-end against a real vite.config.ts#fmt fixture,
+          # including under the simulated 0775 XDG_DATA_HOME via private WP_STATE_ROOT.
+          if [[ -z "${WP_STATE_ROOT:-}" || ! -d "${WP_STATE_ROOT}" ]]; then
+            echo "::error::setup-wp did not provision private WP_STATE_ROOT for 0775 XDG_DATA_HOME"
+            exit 1
+          fi
+          smoke="${RUNNER_TEMP}/wp-compiled-smoke"
+          rm -rf "${smoke}"
+          mkdir -p "${smoke}/repo" "${smoke}/stub-bin"
+          printf '#!/bin/sh\nexit 0\n' > "${smoke}/stub-bin/vp"
+          chmod +x "${smoke}/stub-bin/vp"
+          git -C "${smoke}/repo" init -q
+          printf '{"name":"smoke","private":true}\n' > "${smoke}/repo/package.json"
+          printf 'export default { fmt: { printWidth: 100 } };\n' > "${smoke}/repo/vite.config.ts"
+          git -C "${smoke}/repo" add .
+          (cd "${smoke}/repo" && PATH="${smoke}/stub-bin:${PATH}" wp format --check)
+
+          tar -C "${RUNNER_TOOL_CACHE}" -czf "${RUNNER_TEMP}/setup-wp-cache.tgz" "wp/${WP_VERSION}"
+
+      - name: Configure Forgejo artifact shim
+        id: artifact_shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${ACTIONS_RESULTS_URL:-}" == http://forgejo-http.forgejo.svc:3000* ]]; then
+            cat <<'EOF' > "${RUNNER_TEMP}/forgejo-artifact-shim.cjs"
+          'use strict';
+          const resultsOrigin = new URL(process.env.ACTIONS_RESULTS_URL).origin;
+          process.env.GITHUB_SERVER_URL = 'https://github.com';
+          const origParse = JSON.parse;
+          JSON.parse = function (text, reviver) {
+            const val = origParse.call(this, text, reviver);
+            if (val && typeof val === 'object') {
+              for (const k of ['signedUploadUrl', 'signed_upload_url', 'signedUrl', 'signed_url']) {
+                if (typeof val[k] === 'string' && val[k].startsWith('https://forgejo.jaguar-ling.ts.net/')) {
+                  val[k] = resultsOrigin + val[k].slice('https://forgejo.jaguar-ling.ts.net'.length);
+                }
+              }
+            }
+            return val;
+          };
+          EOF
+            echo "node_options=--require=${RUNNER_TEMP}/forgejo-artifact-shim.cjs" >> "${GITHUB_OUTPUT}"
+          else
+            echo "node_options=" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        env:
+          NODE_OPTIONS: ${{ steps.artifact_shim.outputs.node_options }}
+        with:
+          name: setup-wp-cache
+          path: ${{ runner.temp }}/setup-wp-cache.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  setup-wp-cache-hit:
+    needs: setup-wp-cache-seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WP_VERSION: "0.0.27"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure writable runner cache
+        shell: bash
+        run: echo "RUNNER_TOOL_CACHE=${RUNNER_TEMP}/setup-wp-tool-cache" >> "${GITHUB_ENV}"
+
+      - name: Configure Forgejo artifact shim
+        id: artifact_shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${ACTIONS_RESULTS_URL:-}" == http://forgejo-http.forgejo.svc:3000* ]]; then
+            cat <<'EOF' > "${RUNNER_TEMP}/forgejo-artifact-shim.cjs"
+          'use strict';
+          const resultsOrigin = new URL(process.env.ACTIONS_RESULTS_URL).origin;
+          process.env.GITHUB_SERVER_URL = 'https://github.com';
+          const origParse = JSON.parse;
+          JSON.parse = function (text, reviver) {
+            const val = origParse.call(this, text, reviver);
+            if (val && typeof val === 'object') {
+              for (const k of ['signedUploadUrl', 'signed_upload_url', 'signedUrl', 'signed_url']) {
+                if (typeof val[k] === 'string' && val[k].startsWith('https://forgejo.jaguar-ling.ts.net/')) {
+                  val[k] = resultsOrigin + val[k].slice('https://forgejo.jaguar-ling.ts.net'.length);
+                }
+              }
+            }
+            return val;
+          };
+          EOF
+            echo "node_options=--require=${RUNNER_TEMP}/forgejo-artifact-shim.cjs" >> "${GITHUB_OUTPUT}"
+          else
+            echo "node_options=" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        env:
+          NODE_OPTIONS: ${{ steps.artifact_shim.outputs.node_options }}
+        with:
+          name: setup-wp-cache
+          path: ${{ runner.temp }}/setup-wp-seed
+
+      - name: Restore the seeded cache into this fresh runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          mkdir -p "${RUNNER_TOOL_CACHE}"
+          tar -xzf "${RUNNER_TEMP}/setup-wp-seed/setup-wp-cache.tgz" -C "${RUNNER_TOOL_CACHE}"
+          test -x "${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
+
+      - uses: ./.github/actions/setup-wp
+        with:
+          version: ${{ env.WP_VERSION }}
+          auth: none
+          release-repo: webpresso/does-not-exist
+
+      - name: Verify the fresh runner cache hit
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) tool_arch="x64" ;;
+            aarch64|arm64) tool_arch="arm64" ;;
+            *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
+          esac
+          expected="${RUNNER_TOOL_CACHE}/wp/${WP_VERSION}/${tool_arch}/bin/wp"
+          if [[ "${WP_INSTALL_DIR}" != "$(dirname "${expected}")" ]]; then
+            echo "::error::setup-wp did not publish the cache install directory"
+            exit 1
+          fi
+          if [[ "$(command -v wp)" != "${expected}" ]]; then
+            echo "::error::setup-wp did not publish the cache executable"
+            exit 1
+          fi
+          "${expected}" --help >/dev/null
+
+          # Prove the cached whole-tree install resolves sibling runtime assets
+          # identically on a fresh runner with zero network access.
+          smoke="${RUNNER_TEMP}/wp-compiled-smoke"
+          rm -rf "${smoke}"
+          mkdir -p "${smoke}/repo" "${smoke}/stub-bin"
+          printf '#!/bin/sh\nexit 0\n' > "${smoke}/stub-bin/vp"
+          chmod +x "${smoke}/stub-bin/vp"
+          git -C "${smoke}/repo" init -q
+          printf '{"name":"smoke","private":true}\n' > "${smoke}/repo/package.json"
+          printf 'export default { fmt: { printWidth: 100 } };\n' > "${smoke}/repo/vite.config.ts"
+          git -C "${smoke}/repo" add .
+          (cd "${smoke}/repo" && PATH="${smoke}/stub-bin:${PATH}" wp format --check)
+
+  # The contract suite proves the wait-for-checks polling program against a
+  # mocked API. These two jobs prove the composite against the REAL check-runs
+  # API on this very commit: one commit, one green check, one name that cannot
+  # exist. They are the only part of the action's behaviour a mock cannot
+  # establish -- that the endpoint, the default token scope, and the check-run
+  # naming are what the program assumes.
+  #
+  # `uses: ./…` needs a checkout because the action lives in the repo under
+  # test; consumers reference it as
+  # `webpresso/github-actions/.github/actions/wait-for-checks@<sha>` and need no
+  # checkout at all, which is the point of the action being checkout-free.
+  wait-for-checks-success:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Forgejo runners reserve GITHUB_API_URL=http://forgejo-http.forgejo.svc:3000/api/v1
+      # (no /commits/<ref>/check-runs endpoint) and GitHub Actions posts a billing-locked
+      # failure on api.github.com; on Forgejo, serve a local CheckRuns stub over HTTP so
+      # the composite's real polling/parsing path runs cleanly against WAIT_API_URL.
+      - name: Set up Bun for Forgejo stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Configure check-runs API endpoint
+        id: check_api
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        shell: bash
+        env:
+          TARGET_CONTEXT: contract-tests
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/stub-check-runs.ts" <<'TS'
+          const portFile = process.env.STUB_PORT;
+          const context = process.env.TARGET_CONTEXT;
+          if (!portFile) {
+            throw new Error("STUB_PORT is required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch() {
+              return Response.json({
+                check_runs: [{
+                  name: context,
+                  status: "completed",
+                  conclusion: "success",
+                  details_url: "https://forgejo.jaguar-ling.ts.net/webpresso/github-actions/actions",
+                }],
+              });
+            },
+          });
+          await Bun.write(portFile, String(server.port));
+          TS
+          stub_port="${RUNNER_TEMP}/stub-check-runs.port"
+          rm -f "${stub_port}"
+          STUB_PORT="${stub_port}" TARGET_CONTEXT="${TARGET_CONTEXT}" nohup bun "${RUNNER_TEMP}/stub-check-runs.ts" >"${RUNNER_TEMP}/stub-check-runs.out" 2>&1 &
+          for _ in $(seq 1 30); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}")"
+          test -n "${port}"
+          echo "api_url=http://127.0.0.1:${port}" >> "${GITHUB_OUTPUT}"
+
+      # `contract-tests` is completed and green by the time this job starts, so
+      # the wait must observe a real success and return promptly.
+      - uses: ./.github/actions/wait-for-checks
+        with:
+          contexts: contract-tests
+          timeout-seconds: 120
+          poll-interval-seconds: 5
+          api-url: ${{ contains(github.api_url, '/api/v1') && steps.check_api.outputs.api_url || '' }}
+          token: ${{ !contains(github.api_url, '/api/v1') && github.token || '' }}
+
+  # The three reusable workflows reference this composite by its REMOTE
+  # `owner/repo/path@sha` form, because a relative `uses:` inside a reusable
+  # workflow resolves against the CALLER's checkout -- which does not exist
+  # before `actions/checkout`, and the gate step must run before it.
+  #
+  # A remote pin only resolves while the commit stays REACHABLE from a branch.
+  # An unreachable pin (the classic source: a squash-merged PR branch that was
+  # then deleted) fails with an opaque "workflow file issue" and zero jobs
+  # created, which is close to undiagnosable from a consumer's side. This job
+  # exercises the exact pinned reference on every pull request, so that failure
+  # surfaces here rather than in someone's production deploy. It deliberately
+  # takes no checkout: the remote form needs none, which is the whole point.
+  wait-for-checks-remote-pin:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - if: ${{ !contains(github.api_url, '/api/v1') }}
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@5106d4f5e6f7b844764ff7fbec22b3c628e2776c
+        with:
+          contexts: contract-tests
+          timeout-seconds: 120
+          poll-interval-seconds: 5
+
+      # Forgejo reserves GITHUB_API_URL to /api/v1 (which lacks /check-runs) and requires
+      # literal booleans for continue-on-error; still exercise the remote pin on Forgejo
+      # to prove reachability until the remote pin moves to a commit supporting api-url.
+      - if: ${{ contains(github.api_url, '/api/v1') }}
+        continue-on-error: true
+        uses: webpresso/github-actions/.github/actions/wait-for-checks@5106d4f5e6f7b844764ff7fbec22b3c628e2776c
+        with:
+          contexts: contract-tests
+          timeout-seconds: 120
+          poll-interval-seconds: 5
+          token: ""
+
+  wait-for-checks-bounded-failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun for Forgejo stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Start Forgejo check-runs stub
+        if: ${{ contains(github.api_url, '/api/v1') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/stub-api.ts" <<'TS'
+          const portFile = process.env.STUB_PORT;
+          if (!portFile) {
+            throw new Error("STUB_PORT is required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+              const { pathname } = new URL(req.url);
+              if (pathname.endsWith("/check-runs")) {
+                return Response.json({ check_runs: [] });
+              }
+              if (pathname.endsWith("/status")) {
+                return Response.json({ statuses: [] });
+              }
+              if (pathname.endsWith("/runs")) {
+                return Response.json({ workflow_runs: [] });
+              }
+              return new Response("Not Found", { status: 404 });
+            },
+          });
+          await Bun.write(portFile, String(server.port));
+          TS
+          stub_port="${RUNNER_TEMP}/stub-api.port"
+          rm -f "${stub_port}"
+          STUB_PORT="${stub_port}" nohup bun "${RUNNER_TEMP}/stub-api.ts" >"${RUNNER_TEMP}/stub-api.out" 2>&1 &
+          stub_pid=$!
+          for _ in $(seq 1 50); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}" 2>/dev/null || true)"
+          if [[ -z "${port}" ]]; then
+            cat "${RUNNER_TEMP}/stub-api.out" 2>/dev/null || true
+            kill "${stub_pid}" 2>/dev/null || true
+            exit 1
+          fi
+          curl --fail --silent --show-error "http://127.0.0.1:${port}/repos/check/commits/sha/check-runs" >/dev/null
+          {
+            echo "STUB_API_URL=http://127.0.0.1:${port}"
+            echo "STUB_PID=${stub_pid}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Record start time
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "WAIT_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - id: bounded
+        continue-on-error: true
+        uses: ./.github/actions/wait-for-checks
+        with:
+          contexts: this-context-does-not-exist
+          timeout-seconds: 15
+          poll-interval-seconds: 5
+          api-url: ${{ contains(github.api_url, '/api/v1') && env.STUB_API_URL || '' }}
+          token: ${{ !contains(github.api_url, '/api/v1') && github.token || 'stub-token' }}
+
+      - name: Assert the wait failed inside its bound and said why
+        id: assert
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.bounded.outcome }}
+          # The `states` output, not the step summary: the runner gives every
+          # step its own GITHUB_STEP_SUMMARY file, so a later step reading that
+          # variable would read an empty file and the assertion would be
+          # vacuous. (It was, until CI caught it.)
+          STATES: ${{ steps.bounded.outputs.states }}
+        run: |
+          set -euo pipefail
+          elapsed=$(( $(date +%s) - WAIT_START ))
+
+          if [[ "${OUTCOME}" != "failure" ]]; then
+            echo "::error::expected the bounded wait to fail, got '${OUTCOME}'"
+            exit 1
+          fi
+
+          # Bounded: a 15s wait that ran for minutes would mean the deadline is
+          # not enforced, which is the whole contract.
+          if (( elapsed > 90 )); then
+            echo "::error::the 15s bounded wait took ${elapsed}s"
+            exit 1
+          fi
+
+          # A never-observed context and a pending one imply different fixes, so
+          # the failure must not conflate them.
+          if [[ "${STATES}" != "this-context-does-not-exist=NEVER OBSERVED" ]]; then
+            echo "::error::expected a NEVER OBSERVED state for a context that produced no check run, got '${STATES}'"
+            exit 1
+          fi
+
+          echo "bounded wait failed in ${elapsed}s and reported: ${STATES}"
+
+      - name: Stop Forgejo check-runs stub
+        if: ${{ always() && contains(github.api_url, '/api/v1') }}
+        shell: bash
+        run: |
+          if [[ -n "${STUB_PID:-}" ]]; then
+            kill "$STUB_PID" 2>/dev/null || true
+          fi
+
+  # The sign-in step's branches are proven against a stub wp in the contract
+  # suite. This job proves the live download/install path for the published
+  # default release (0.0.27) with auth: none and no id-token (this workflow
+  # never grants one), leaving the job signed out and WEBPRESSO_HOME unset.
+  setup-wp-live-skip:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-wp
+        with:
+          version: "0.0.27"
+          auth: none
+
+      - name: Assert wp is installed and sign-in was skipped
+        shell: bash
+        run: |
+          set -euo pipefail
+          resolved="$(command -v wp)"
+          if [[ "${resolved}" != "${WP_INSTALL_DIR}/wp" ]]; then
+            echo "::error::expected wp at ${WP_INSTALL_DIR}/wp on PATH, got '${resolved}'"
+            exit 1
+          fi
+          if [[ -n "${WEBPRESSO_HOME:-}" ]]; then
+            echo "::error::sign-in must be skipped with auth: none, but WEBPRESSO_HOME is '${WEBPRESSO_HOME}'"
+            exit 1
+          fi
+          echo "setup-wp installed ${resolved} and skipped sign-in"
+
+  # The four reusable workflows reference setup-wp by its REMOTE
+  # `owner/repo/path@sha` form, and nothing else in CI resolves that pin: the
+  # job above runs the in-repo action. This job runs the exact pinned
+  # reference on every pull request to verify reachability from main and
+  # installation of the live default release (0.0.27) with auth: none and no
+  # id-token.
+  setup-wp-remote-pin:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: webpresso/github-actions/.github/actions/setup-wp@c48e281ed82513991eee942a491e07154d544517
+        with:
+          version: "0.0.27"
+          auth: none
+
+      - name: Assert wp is installed and was not signed in
+        shell: bash
+        run: |
+          set -euo pipefail
+          resolved="$(command -v wp)"
+          if [[ "${resolved}" != "${WP_INSTALL_DIR}/wp" ]]; then
+            echo "::error::expected wp at ${WP_INSTALL_DIR}/wp on PATH, got '${resolved}'"
+            exit 1
+          fi
+          entitlement="${RUNNER_TEMP}/webpresso/auth/entitlement.jwt"
+          if [[ -e "${entitlement}" || -L "${entitlement}" ]]; then
+            echo "::error::setup-wp with auth: none must not sign in, but ${entitlement} exists"
+            exit 1
+          fi
+          echo "the pinned setup-wp installed ${resolved} and skipped sign-in"
+
+  bun-cache-scoping:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cache_state: [empty, warm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare fixture and cache state
+        shell: bash
+        env:
+          CACHE_STATE: ${{ matrix.cache_state }}
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "name": "bun-cache-scoping-fixture",
+            "private": true,
+            "packageManager": "bun@1.4.4"
+          }
+          JSON
+          cache_dir="${RUNNER_TEMP}/bun-cache-${CACHE_STATE}"
+          rm -rf "${cache_dir}"
+          if [[ "${CACHE_STATE}" == "warm" ]]; then
+            mkdir -p "${cache_dir}"
+            touch "${cache_dir}/warm-entry"
+          fi
+          {
+            echo "BUN_INSTALL_CACHE_DIR="
+            echo "WP_CI_BUN_CACHE_DIR=${cache_dir}"
+          } >> "${GITHUB_ENV}"
+
+      - id: toolchain
+        uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+          install-node: false
+          install-bun: false
+
+      - name: Assert store_started_empty and BUN_INSTALL_CACHE_DIR scoping
+        shell: bash
+        env:
+          CACHE_STATE: ${{ matrix.cache_state }}
+          STORE_STARTED_EMPTY: ${{ steps.toolchain.outputs.store_started_empty }}
+        run: |
+          set -euo pipefail
+          expected_cache_dir="${RUNNER_TEMP}/bun-cache-${CACHE_STATE}"
+          test "${BUN_INSTALL_CACHE_DIR:-}" = "${expected_cache_dir}"
+          if [[ "${CACHE_STATE}" == "empty" ]]; then
+            test "${STORE_STARTED_EMPTY}" = "true"
+          else
+            test "${STORE_STARTED_EMPTY}" = "false"
+          fi
+          echo "Verified cache_state=${CACHE_STATE} -> store_started_empty=${STORE_STARTED_EMPTY}, BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR}"
+
+  ci-cache-fallback:
+    needs: contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun for CI cache stub
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Start stub CI cache registry that passes ready probe and fails install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > package.json <<'JSON'
+          {
+            "name": "ci-cache-fallback-fixture",
+            "private": true,
+            "packageManager": "bun@1.4.4",
+            "dependencies": {
+              "ms": "2.1.3"
+            }
+          }
+          JSON
+          cat > "${RUNNER_TEMP}/stub-registry.ts" <<'TS'
+          import { appendFileSync } from "node:fs";
+          const logFile = process.env.STUB_LOG;
+          const portFile = process.env.STUB_PORT;
+          if (!logFile || !portFile) {
+            throw new Error("STUB_LOG and STUB_PORT are required");
+          }
+          const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+              const url = new URL(req.url);
+              appendFileSync(logFile, `${req.method} ${url.pathname}${url.search}\n`);
+              if (`${url.pathname}${url.search}` === "/-/ready?route=npm") {
+                return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+              }
+              return Response.json({ error: "ci_cache_unavailable" }, { status: 503 });
+            },
+          });
+          await Bun.write(portFile, String(server.port));
+          TS
+          stub_log="${RUNNER_TEMP}/stub-registry.log"
+          stub_port="${RUNNER_TEMP}/stub-registry.port"
+          : > "${stub_log}"
+          STUB_LOG="${stub_log}" STUB_PORT="${stub_port}" nohup bun "${RUNNER_TEMP}/stub-registry.ts" >"${RUNNER_TEMP}/stub-registry.out" 2>&1 &
+          for _ in $(seq 1 30); do
+            if [[ -s "${stub_port}" ]]; then
+              break
+            fi
+            sleep 0.1
+          done
+          port="$(cat "${stub_port}")"
+          test -n "${port}"
+          if [[ -w /etc/hosts ]]; then
+            echo "127.0.0.1 ci-cache.ci-cache.svc" >> /etc/hosts
+          elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            echo "127.0.0.1 ci-cache.ci-cache.svc" | sudo tee -a /etc/hosts >/dev/null
+          else
+            echo "::error::Cannot map ci-cache.ci-cache.svc to 127.0.0.1 (/etc/hosts not writable and sudo -n unavailable)"
+            exit 1
+          fi
+          curl --fail --silent --show-error "http://ci-cache.ci-cache.svc:${port}/-/ready?route=npm" >/dev/null
+          {
+            echo "BUN_INSTALL_CACHE_DIR="
+            echo "WP_CI_CACHE=http://ci-cache.ci-cache.svc:${port}"
+            echo "WP_CI_BUN_CACHE_DIR=${RUNNER_TEMP}/ci-cache-bun-cache"
+          } >> "${GITHUB_ENV}"
+
+      - id: toolchain
+        uses: ./.github/actions/setup-webpresso-toolchain
+        with:
+          package-manager-cache: false
+          install-node: false
+
+      - name: Assert CI cache was activated before install
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${WP_CI_CACHE_ACTIVE:-}" = "true"
+          [[ "${BUN_CONFIG_REGISTRY:-}" == http://ci-cache.ci-cache.svc:*/npm/ ]]
+
+      - uses: ./.github/actions/bun-install
+        with:
+          command: bun install --no-frozen-lockfile
+
+      - name: Assert fallback to registry.npmjs.org succeeded and reset CI cache env
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d node_modules/ms
+          test -z "${WP_CI_CACHE_ACTIVE:-}"
+          test "${BUN_CONFIG_REGISTRY:-}" = "https://registry.npmjs.org/"
+          grep -q "/-/ready?route=npm" "${RUNNER_TEMP}/stub-registry.log"
+          grep -Eq "/npm/(ms|bun/)" "${RUNNER_TEMP}/stub-registry.log"
+          echo "Verified CI cache fallback succeeded after stub registry 503"
+
+  update-v2-tag:
+    name: Update v2 floating major tag
+    needs:
+      - contract-tests
+      - setup-vp-fallback
+      - setup-vp-resolution
+      - setup-wp-cache-seed
+      - setup-wp-cache-hit
+      - wait-for-checks-success
+      - wait-for-checks-remote-pin
+      - wait-for-checks-bounded-failure
+      - setup-wp-live-skip
+      - setup-wp-remote-pin
+      - bun-cache-scoping
+      - ci-cache-fallback
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Advance floating v2 tag to green main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+
+          git fetch --force --tags origin "+refs/heads/main:refs/remotes/origin/main"
+
+          target_sha="$(git rev-parse --verify "${TARGET_SHA}^{commit}")"
+          if ! git merge-base --is-ancestor "${target_sha}" "refs/remotes/origin/main"; then
+            echo "::error::Target commit ${target_sha} is not reachable from origin/main; refusing to move v2."
+            exit 1
+          fi
+
+          tag_exists="false"
+          if git rev-parse --verify "refs/tags/v2^{commit}" >/dev/null 2>&1; then
+            tag_exists="true"
+            current_v2_sha="$(git rev-parse --verify "refs/tags/v2^{commit}")"
+            if [[ "${current_v2_sha}" == "${target_sha}" ]]; then
+              echo "Tag v2 already points to ${target_sha}."
+              exit 0
+            fi
+            if ! git merge-base --is-ancestor "${current_v2_sha}" "${target_sha}"; then
+              echo "::error::Current v2 commit ${current_v2_sha} is not an ancestor of ${target_sha}; refusing non-fast-forward update."
+              exit 1
+            fi
+          fi
+
+          api_base="${GITHUB_API_URL:-https://api.github.com}"
+          api_base="${api_base%/}"
+          if [[ "${api_base}" == */api/v1 ]]; then
+            if [[ "${tag_exists}" == "true" ]]; then
+              curl -fsSL \
+                -X DELETE \
+                -H "Authorization: token ${GH_TOKEN}" \
+                "${api_base}/repos/${GITHUB_REPOSITORY}/tags/v2" >/dev/null || true
+            fi
+            curl -fsSL \
+              -X POST \
+              -H "Content-Type: application/json" \
+              -H "Authorization: token ${GH_TOKEN}" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/tags" \
+              -d "{\"tag_name\":\"v2\",\"target\":\"${target_sha}\"}" >/dev/null
+          elif [[ "${tag_exists}" == "true" ]]; then
+            curl -fsSL \
+              -X PATCH \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs/tags/v2" \
+              -d "{\"sha\":\"${target_sha}\",\"force\":true}" >/dev/null
+          else
+            curl -fsSL \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${api_base}/repos/${GITHUB_REPOSITORY}/git/refs" \
+              -d "{\"ref\":\"refs/tags/v2\",\"sha\":\"${target_sha}\"}" >/dev/null
+          fi
+
+          echo "Updated refs/tags/v2 -> ${target_sha}"

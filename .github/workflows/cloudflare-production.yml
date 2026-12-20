@@ -1,8 +1,5 @@
 name: Reusable Cloudflare production deploy
 
-# Forgejo v15 expandReusableWorkflow only propagates top-level enable-openid-connect into expanded jobs.
-enable-openid-connect: true
-
 on:
   workflow_call:
     inputs:
@@ -193,16 +190,20 @@ jobs:
         with:
           contexts: ${{ inputs.require_checks }}
           timeout-seconds: ${{ inputs.require_checks_timeout_seconds }}
-          # The commit this job will actually check out, so the gate and the
-          # deploy cannot disagree. `checkout_ref` wins when the caller pinned
-          # one; otherwise this reproduces the action's own default -- the PR
-          # head SHA on a pull_request event, because `github.sha` there is the
-          # ephemeral merge commit and carries zero check runs.
-          ref: ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
+          # Keep the gate and checkout on the same immutable commit.
+          ref: ${{ inputs.checkout_ref || (inputs.require_checks != '' && github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}
+
+      - name: Require an immutable checkout when waiting for checks
+        if: ${{ inputs.require_checks != '' && inputs.checkout_ref != '' }}
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          [[ "$CHECKOUT_REF" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "::error::With require_checks, checkout_ref must be a full commit SHA"; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.checkout_ref || github.sha }}
+          ref: ${{ inputs.checkout_ref || (inputs.require_checks != '' && github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}
           persist-credentials: false
 
       - uses: webpresso/github-actions/.github/actions/setup-webpresso-toolchain@5106d4f5e6f7b844764ff7fbec22b3c628e2776c
