@@ -1,10 +1,23 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectWorkflow, syncWorkflows, type ReusableWorkflow } from "#forgejo-workflows";
-import { REPO_ROOT } from "./helpers.ts";
+import { loadYaml, makeTempDir, REPO_ROOT } from "./helpers.ts";
 
 describe("Forgejo workflow discovery and reusable job privileges", () => {
+  it("observes same-size edits when reading a workflow again", () => {
+    const dir = makeTempDir("forgejo-yaml-");
+    const path = join(dir, "workflow.yml");
+    try {
+      writeFileSync(path, "name: preview");
+      expect(loadYaml(path)).toEqual({ name: "preview" });
+      writeFileSync(path, "name: release");
+      expect(loadYaml(path)).toEqual({ name: "release" });
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it("keeps the complete host directory in sync, including push and tag triggers", () => {
     syncWorkflows(true);
     const dir = join(REPO_ROOT, ".forgejo/workflows");

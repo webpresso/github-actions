@@ -60,8 +60,10 @@ real git fixtures).
 bun test
 ```
 
-That is the whole thing: no dependency install and no other runtime to
-provision. The root `package.json` maps `#forgejo-workflows` to the local generator;
+The Bun suite needs no dependency install. CI also runs
+`go -C test/forgejo test -mod=readonly -count=1 ./...` with Go 1.26 or newer to verify
+workflow expansion with the parser pinned by the Forgejo server.
+The root `package.json` maps `#forgejo-workflows` to the local generator;
 it carries no scripts or dependencies and exists because `wp format` needs a
 workspace root. The suite lives in `test/*.test.ts` and shares
 `test/helpers.ts`. `bun test` executes the workflows' and actions' extracted
@@ -155,6 +157,12 @@ the whole suite), so a bare default would make every PR-triggered wait fail as
 so a caller using `continue-on-error` can inspect why the wait ended; a later
 step cannot read the wait's step summary, because the runner gives every step
 its own `GITHUB_STEP_SUMMARY` file.
+
+When a deploy workflow enables `require_checks`, its checkout follows the
+checked commit: a caller-supplied full SHA, the head of a `pull_request`,
+or the triggering SHA for other events. Without the gate, checkout keeps
+its existing `checkout_ref` or triggering SHA default. Only enable deployments
+for trusted code.
 
 Three decisions are load-bearing:
 
