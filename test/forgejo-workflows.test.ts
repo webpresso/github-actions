@@ -40,6 +40,9 @@ describe("Forgejo workflow discovery and reusable job privileges", () => {
       readFileSync(join(REPO_ROOT, ".github/workflows", `${name}.yml`), "utf8");
     expect(() => projectWorkflow(read("webpresso-security"))).toThrow("single");
     const preview = read("cloudflare-preview");
+    expect(() => projectWorkflow(preview.replace("\non:\n", "\non:\n  push:\n"))).toThrow(
+      "only trigger",
+    );
     expect(() => projectWorkflow(preview.replace("id-token: write", "id-token: none"))).toThrow(
       "id-token",
     );

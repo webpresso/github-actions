@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 const root = resolve(import.meta.dir, "..");
 const source = join(root, ".github/workflows");
 const target = join(root, ".forgejo/workflows");
-const policy = new Map([
+const policy = new Map<string, "oidc" | "copy" | "github-only">([
   ["cloudflare-preview.yml", "oidc"],
   ["cloudflare-production.yml", "oidc"],
   ["changesets-release.yml", "oidc"],
@@ -14,9 +14,22 @@ const policy = new Map([
   ["webpresso-security.yml", "github-only"],
 ]);
 
+type ReusableWorkflow = {
+  on: { workflow_call: { secrets?: Record<string, { required?: boolean }> } };
+  jobs: Record<
+    string,
+    { steps?: unknown[]; uses?: string; strategy?: unknown; permissions?: Record<string, string> }
+  >;
+  permissions?: unknown;
+  "enable-openid-connect"?: boolean;
+};
+
 export function projectWorkflow(text: string): string {
-  const workflow = Bun.YAML.parse(text);
+  const workflow = Bun.YAML.parse(text) as ReusableWorkflow;
   const call = workflow.on.workflow_call;
+  if (!call || Object.keys(workflow.on).length !== 1) {
+    throw new Error("Forgejo OIDC projection requires workflow_call as the only trigger");
+  }
   const jobs = Object.values(workflow.jobs);
   if (jobs.length !== 1 || !jobs[0]?.steps || jobs[0].uses || jobs[0].strategy) {
     throw new Error("Forgejo OIDC requires a single non-matrix job with steps");
