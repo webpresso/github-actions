@@ -1,9 +1,5 @@
 name: Reusable Cloudflare preview deploy
 
-# No top-level enable-openid-connect: GitHub rejects it as an unknown
-# workflow key when this reusable workflow is called. Forgejo callers opt in
-# on the calling job instead (jobs.<id>.enable-openid-connect: true).
-
 on:
   workflow_call:
     inputs:

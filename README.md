@@ -17,6 +17,31 @@ Current workflows and composite actions:
 
 Consumers whose repository policy allows tag refs (`sha_pinning_required: false`, including `webpresso/app`, `webpresso/monorepo`, and `webpresso/framework`) can reference first-party `webpresso/github-actions/*` workflows and actions at `@v2` (floating major release channel maintained by `.github/workflows/update-major-tag.yml`). Consumers enforcing SHA pinning and internal composite-action references inside `webpresso/github-actions` itself (where `sha_pinning_required: true` is enforced), as well as all third-party actions, must pin by full commit SHA (for example `7c2d9b9b22081f42ebeec72c12be5d0a42002a14`).
 
+## Choosing a workflow host
+
+GitHub callers use `.github/workflows/` and grant `permissions: id-token: write`
+to the calling job. Forgejo callers use `.forgejo/workflows/` for
+`cloudflare-preview.yml`, `cloudflare-production.yml` and `changesets-release.yml`.
+For example, replace `SHA` below with the same reviewed 40-character commit
+that contains both files:
+
+```text
+GitHub   webpresso/github-actions/.github/workflows/cloudflare-preview.yml@SHA
+Forgejo  webpresso/github-actions/.forgejo/workflows/cloudflare-preview.yml@SHA
+```
+
+Keep existing pins until Platform accepts the exact new workflow reference
+and SHA for the issuer alongside the previous binding. Run a preview canary
+and verify sign-in and explicit caller secret mappings before production.
+Restore the old pin on failure; retire the previous binding after rollout.
+The security workflow remains GitHub-only: Forgejo 17 would give the
+third-party scanner the same token access as the authenticated job.
+
+Edit `.github/workflows/`, run `bun scripts/forgejo-workflows.ts`, and commit
+the results. `bun test` checks the generated files, including the self-test
+and tag workflows that Forgejo needs in its preferred discovery directory.
+See [parser results and version constraints](docs/research/2026-12-20-dual-host-workflows.md).
+
 ## Contributing: the contract tests
 
 The workflows and composite actions in this repo are consumed by every

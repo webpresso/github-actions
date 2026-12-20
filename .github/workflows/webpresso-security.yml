@@ -1,8 +1,6 @@
 name: Reusable Webpresso security
 
-# No top-level enable-openid-connect: GitHub rejects it as an unknown
-# workflow key when this reusable workflow is called. Forgejo callers opt in
-# on the calling job instead (jobs.<id>.enable-openid-connect: true).
+# GitHub only: Forgejo 17 would also grant OIDC to the scan job.
 
 on:
   workflow_call:
