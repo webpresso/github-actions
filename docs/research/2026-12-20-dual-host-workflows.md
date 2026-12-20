@@ -1,3 +1,8 @@
+---
+type: research
+last_updated: "2026-12-20"
+---
+
 # Reusable workflows on GitHub and Forgejo 17
 
 [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc)
