@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { projectWorkflow, syncWorkflows } from "../scripts/forgejo-workflows.ts";
+import { projectWorkflow, syncWorkflows, type ReusableWorkflow } from "#forgejo-workflows";
 import { REPO_ROOT } from "./helpers.ts";
 
 describe("Forgejo workflow discovery and reusable job privileges", () => {
@@ -25,10 +25,12 @@ describe("Forgejo workflow discovery and reusable job privileges", () => {
   for (const name of ["cloudflare-preview", "cloudflare-production", "changesets-release"]) {
     it(`preserves ${name} except for the two Forgejo syntax changes`, () => {
       const read = (host: string) =>
-        Bun.YAML.parse(readFileSync(join(REPO_ROOT, host, "workflows", `${name}.yml`), "utf8"));
+        Bun.YAML.parse(
+          readFileSync(join(REPO_ROOT, host, "workflows", `${name}.yml`), "utf8"),
+        ) as ReusableWorkflow;
       const github = read(".github");
       const forgejo = read(".forgejo");
-      expect(github.on.workflow_call.secrets.wp_entitlement.required).toBe(false);
+      expect(github.on.workflow_call.secrets?.wp_entitlement?.required).toBe(false);
       expect(Object.keys(github.jobs)).toHaveLength(1);
       delete github.on.workflow_call.secrets;
       expect(forgejo).toEqual({ ...github, "enable-openid-connect": true });

@@ -14,7 +14,7 @@ const policy = new Map<string, "oidc" | "copy" | "github-only">([
   ["webpresso-security.yml", "github-only"],
 ]);
 
-type ReusableWorkflow = {
+export type ReusableWorkflow = {
   on: { workflow_call: { secrets?: Record<string, { required?: boolean }> } };
   jobs: Record<
     string,
@@ -55,7 +55,7 @@ export function projectWorkflow(text: string): string {
   return result;
 }
 
-function workflowNames(dir: string) {
+function workflowNames(dir: string): string[] {
   return readdirSync(dir).filter((name) => /\.ya?ml$/i.test(name));
 }
 

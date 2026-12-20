@@ -61,7 +61,7 @@ bun test
 ```
 
 That is the whole thing: no dependency install and no other runtime to
-provision. The root `package.json` declares only a name and `private: true`;
+provision. The root `package.json` maps `#forgejo-workflows` to the local generator;
 it carries no scripts or dependencies and exists because `wp format` needs a
 workspace root. The suite lives in `test/*.test.ts` and shares
 `test/helpers.ts`. `bun test` executes the workflows' and actions' extracted

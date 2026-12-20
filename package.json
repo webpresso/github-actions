@@ -1,4 +1,7 @@
 {
   "name": "@webpresso/github-actions",
-  "private": true
+  "private": true,
+  "imports": {
+    "#forgejo-workflows": "./scripts/forgejo-workflows.ts"
+  }
 }
