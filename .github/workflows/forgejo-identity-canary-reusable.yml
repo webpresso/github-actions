@@ -1,0 +1,26 @@
+name: Forgejo reusable identity canary child
+on:
+  workflow_call:
+    inputs:
+      label:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  production:
+    name: ${{ inputs.label }}
+    if: ${{ inputs.mode != 'skipped' }}
+    runs-on: cluster-10409-small
+    timeout-minutes: 3
+    steps:
+      - name: Non-production canary step
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -eu
+          printf 'Non-production identity canary: %s\n' "$MODE"
+          if [ "$MODE" = failure ]; then exit 1; fi
