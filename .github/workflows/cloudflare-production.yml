@@ -52,6 +52,11 @@ on:
         required: false
         default: ""
         type: string
+      production_owner:
+        description: "Optional production owner for the expanded job display name"
+        required: false
+        default: ""
+        type: string
       deploy_github_token:
         description: "Expose caller GitHub auth to the trusted deploy block; opt in only for GitHub API work"
         required: false
@@ -143,6 +148,11 @@ env:
 
 jobs:
   production:
+    name: >-
+      ${{ contains(fromJSON('["platform-api","platform-web","admin-api","admin-web","website","dispatch","uptime-checker","merge-queue","capability-host"]'), inputs.production_owner)
+          && inputs.release_version == format('{0}-{1}', inputs.production_owner, github.sha)
+          && format('{0}-{1}', inputs.production_owner, github.sha)
+          || 'production' }}
     runs-on: ${{ inputs.runner }}
     environment: ${{ inputs.github_environment }}
     timeout-minutes: ${{ inputs.job_timeout_minutes }}

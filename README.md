@@ -286,6 +286,18 @@ rollback, the caller's deploy block writes `release_id=<id>` to
 In addition to the shared secret, gate, and toolchain inputs,
 `cloudflare-production.yml` exposes:
 
+- `production_owner` (optional string, default empty) names the expanded job
+  `<production_owner>-<caller_sha>` when `release_version` matches that value.
+  Use `platform-api`, `platform-web`, `admin-api`, `admin-web`, `website`,
+  `dispatch`, `uptime-checker`, `merge-queue`, or `capability-host`. Other
+  inputs fall back to `production`. The job ID stays `production`.
+  Comparisons ignore case. The name preserves owner spelling and uses the
+  caller's full commit SHA. For example, an uppercase release can produce
+  a lowercase name. Before skipping a deployment, consumers must independently
+  verify the lowercase owner, byte-exact release, trusted caller commit and
+  pinned workflow revision. Require a unique original attempt and successful
+  deploy step under a trusted deployment history guard. A display name alone
+  cannot establish any of these facts.
 - `wp_version` (optional string, default `"0.0.27"`): exact `wp` release semver
   passed to `setup-wp` (`version`); releases `0.0.24` and later are login-only
   and sign in with the job's OIDC token

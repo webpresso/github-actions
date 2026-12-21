@@ -9,7 +9,14 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { WORKFLOW_PRODUCTION, dig, digString, loadYaml, onSection } from "./helpers.ts";
+import {
+  WORKFLOW_PRODUCTION,
+  dig,
+  digString,
+  findStepById,
+  loadYaml,
+  onSection,
+} from "./helpers.ts";
 
 const workflow = loadYaml(WORKFLOW_PRODUCTION);
 
@@ -28,3 +35,29 @@ describe("cloudflare-production.yml deploy_outputs passthrough", () => {
     );
   });
 });
+
+for (const path of [WORKFLOW_PRODUCTION, WORKFLOW_PRODUCTION.replace(".github", ".forgejo")]) {
+  it(`keeps owner naming optional and preserves deployment contracts in ${path}`, () => {
+    const source = loadYaml(path);
+    const call = dig(onSection(source), "workflow_call");
+    expect(dig(call, "inputs", "production_owner")).toMatchObject({
+      type: "string",
+      required: false,
+      default: "",
+    });
+    const job = dig(source, "jobs", "production");
+    expect(dig(job, "name")).toEqual(dig(workflow, "jobs", "production", "name"));
+    expect(dig(job, "runs-on")).toBe("${{ inputs.runner }}");
+    expect(dig(job, "environment")).toBe("${{ inputs.github_environment }}");
+    expect(dig(job, "permissions", "id-token")).toBe("write");
+    expect(dig(job, "outputs", "deploy_outputs")).toBe(
+      "${{ steps.deploy.outputs.deploy_outputs }}",
+    );
+    expect(dig(call, "outputs", "deploy_outputs", "value")).toBe(
+      "${{ jobs.production.outputs.deploy_outputs }}",
+    );
+    expect(findStepById(source, "deploy")?.name).toBe(
+      "Run caller deploy block through the secret sink",
+    );
+  });
+}

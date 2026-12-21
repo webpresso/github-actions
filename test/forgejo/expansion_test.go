@@ -72,3 +72,70 @@ jobs:
 		})
 	}
 }
+
+func TestProductionOwnerJobName(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	const callerSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const call = `on: push
+jobs:
+  publish:
+    uses: webpresso/github-actions/.forgejo/workflows/cloudflare-production.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    with:
+      install_command: echo
+      verify_command: echo
+      deploy_command: echo
+      secret_profile: example
+      secret_sink: example
+      github_environment: example
+`
+	check := func(t *testing.T, owner, release, want string) {
+		t.Helper()
+		caller := call
+		if owner != "" {
+			caller += fmt.Sprintf("      production_owner: %q\n", owner)
+		}
+		if release != "" {
+			caller += fmt.Sprintf("      release_version: %q\n", release)
+		}
+		fetch := func(_ *jobparser.Job, ref *model.NonLocalReusableWorkflowReference) ([]byte, error) {
+			if ref.FilePath() != "./.forgejo/workflows/cloudflare-production.yml" {
+				return nil, fmt.Errorf("unexpected workflow %s", ref.FilePath())
+			}
+			return os.ReadFile(filepath.Join(root, ref.FilePath()))
+		}
+		jobs, err := jobparser.Parse([]byte(caller), false, jobparser.WithGitContext(&model.GithubContext{Sha: callerSHA}), jobparser.EnableNamespaces(), jobparser.ExpandInstanceReusableWorkflows(fetch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, workflow := range jobs {
+			id, job := workflow.Job()
+			if id == "production" {
+				if job.Name != want {
+					t.Fatalf("got %q, want %q", job.Name, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing expanded production job")
+	}
+	const suffix = "-${{ github.sha }}"
+	for _, owner := range []string{"platform-api", "platform-web", "admin-api", "admin-web", "website", "dispatch", "uptime-checker", "merge-queue", "capability-host"} {
+		t.Run(owner, func(t *testing.T) { check(t, owner, owner+suffix, owner+"-"+callerSHA) })
+	}
+	for _, tc := range []struct{ name, owner, release, want string }{
+		{"default", "", "", "production"},
+		{"existing caller", "", "platform-api" + suffix, "production"},
+		{"missing release", "platform-api", "", "production"},
+		{"other owner", "platform-api", "platform-web" + suffix, "production"},
+		{"wrong SHA", "platform-api", "platform-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "production"},
+		{"substring", "api", "api" + suffix, "production"},
+		{"unsupported", "unknown", "unknown" + suffix, "production"},
+		{"arbitrary text", "platform-api", "not a deployment", "production"},
+		{"owner case", "PLATFORM-API", "platform-api" + suffix, "PLATFORM-API-" + callerSHA},
+		{"release case", "platform-api", "PLATFORM-API" + suffix, "platform-api-" + callerSHA},
+		{"SHA case", "platform-api", "platform-api-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "platform-api-" + callerSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) { check(t, tc.owner, tc.release, tc.want) })
+	}
+}
