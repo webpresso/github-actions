@@ -295,9 +295,11 @@ In addition to the shared secret, gate, and toolchain inputs,
   caller's full commit SHA. For example, an uppercase release can produce
   a lowercase name. Before skipping a deployment, consumers must independently
   verify the lowercase owner, byte-exact release, trusted caller commit and
-  pinned workflow revision. Require a unique original attempt and successful
-  deploy step under a trusted deployment history guard. A display name alone
-  cannot establish any of these facts.
+  pinned workflow revision. Require exactly one matching expanded job in
+  the original attempt and a successful deploy step under a trusted deployment
+  history guard. If jobs are missing or duplicated, run the deployment.
+  The consumer pin needs separate review and a successful live canary before
+  enabling skips. A display name alone cannot establish any of these facts.
 - `wp_version` (optional string, default `"0.0.27"`): exact `wp` release semver
   passed to `setup-wp` (`version`); releases `0.0.24` and later are login-only
   and sign in with the job's OIDC token

@@ -9,7 +9,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { join } from "node:path";
 import {
+  REPO_ROOT,
   WORKFLOW_PRODUCTION,
   dig,
   digString,
@@ -35,7 +37,8 @@ describe("cloudflare-production.yml deploy_outputs passthrough", () => {
   });
 });
 
-for (const path of [WORKFLOW_PRODUCTION, WORKFLOW_PRODUCTION.replace(".github", ".forgejo")]) {
+const forgejo = join(REPO_ROOT, ".forgejo", "workflows", "cloudflare-production.yml");
+for (const path of [WORKFLOW_PRODUCTION, forgejo]) {
   it(`keeps owner naming optional and preserves deployment contracts in ${path}`, () => {
     const source = loadYaml(path);
     const call = dig(onSection(source), "workflow_call");

@@ -89,11 +89,11 @@ jobs:
       secret_sink: example
       github_environment: example
 `
-	check := func(t *testing.T, owner, release, want string) {
+	check := func(t *testing.T, owner *string, release, want string) {
 		t.Helper()
 		caller := call
-		if owner != "" {
-			caller += fmt.Sprintf("      production_owner: %q\n", owner)
+		if owner != nil {
+			caller += fmt.Sprintf("      production_owner: %q\n", *owner)
 		}
 		if release != "" {
 			caller += fmt.Sprintf("      release_version: %q\n", release)
@@ -121,11 +121,12 @@ jobs:
 	}
 	const suffix = "-${{ github.sha }}"
 	for _, owner := range []string{"platform-api", "platform-web", "admin-api", "admin-web", "website", "dispatch", "uptime-checker", "merge-queue", "capability-host"} {
-		t.Run(owner, func(t *testing.T) { check(t, owner, owner+suffix, owner+"-"+callerSHA) })
+		t.Run(owner, func(t *testing.T) { check(t, &owner, owner+suffix, owner+"-"+callerSHA) })
 	}
+	t.Run("default", func(t *testing.T) { check(t, nil, "", "production") })
+	t.Run("existing caller", func(t *testing.T) { check(t, nil, "platform-api"+suffix, "production") })
 	for _, tc := range []struct{ name, owner, release, want string }{
-		{"default", "", "", "production"},
-		{"existing caller", "", "platform-api" + suffix, "production"},
+		{"explicit empty owner", "", "platform-api" + suffix, "production"},
 		{"missing release", "platform-api", "", "production"},
 		{"other owner", "platform-api", "platform-web" + suffix, "production"},
 		{"wrong SHA", "platform-api", "platform-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "production"},
@@ -136,6 +137,6 @@ jobs:
 		{"release case", "platform-api", "PLATFORM-API" + suffix, "platform-api-" + callerSHA},
 		{"SHA case", "platform-api", "platform-api-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "platform-api-" + callerSHA},
 	} {
-		t.Run(tc.name, func(t *testing.T) { check(t, tc.owner, tc.release, tc.want) })
+		t.Run(tc.name, func(t *testing.T) { check(t, &tc.owner, tc.release, tc.want) })
 	}
 }
