@@ -297,7 +297,11 @@ In addition to the shared secret, gate, and toolchain inputs,
   verify the lowercase owner, byte-exact release, trusted caller commit and
   pinned workflow revision. Require exactly one matching expanded job in
   the original attempt and a successful deploy step under a trusted deployment
-  history guard. If jobs are missing or duplicated, run the deployment.
+  history guard. Verify the effective checkout (including `checkout_ref`)
+  and the deployed revision against the intended release. Confirm the whole
+  deployment succeeded and that the revision remains active. Run the deployment
+  if any proof is missing, jobs are duplicated, the release was rolled back or
+  superseded, or another writer could invalidate the evidence before the skip.
   The consumer pin needs separate review and a successful live canary before
   enabling skips. A display name alone cannot establish any of these facts.
 - `wp_version` (optional string, default `"0.0.27"`): exact `wp` release semver
