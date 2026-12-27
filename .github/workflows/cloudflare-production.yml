@@ -341,7 +341,9 @@ jobs:
             const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "";
             const identity = process.env.DOPPLER_IDENTITY_ID ?? "";
             if (!requestUrl || !requestToken || !identity) {
-              throw new Error("Doppler OIDC requires GitHub id-token: write and a non-empty doppler_identity_id.");
+              throw new Error(
+                "Doppler OIDC requires GitHub id-token: write and a non-empty doppler_identity_id.",
+              );
             }
             const oidcResponse = await fetch(requestUrl, {
               headers: { Authorization: `Bearer ${requestToken}` },

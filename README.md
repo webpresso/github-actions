@@ -75,6 +75,11 @@ embedded scripts (JavaScript heredocs under `bun` and shell steps under
 `.github/workflows/self-test.yml` runs `bun test` on every pull request and on
 every push to `main`, so a broken contract cannot merge green.
 
+Edit the Cloudflare deployment Doppler OIDC exchange in `scripts/doppler-oidc.cjs`.
+Run `bun scripts/forgejo-workflows.ts` to refresh the embedded copies in the
+preview and production workflows for GitHub and Forgejo. CI checks the copies
+against that source.
+
 Shared toolchain action (`setup-webpresso-toolchain`):
 
 - configures Bun (`install-bun` defaults `"true"`, `bun-version` defaults `"1.4.4"`) and Node.js (`install-node` defaults `"true"`, `node-version` defaults `"26.13.0"`), preferring exact-version baked runner binaries (`${BUN_INSTALL:-/home/runner/.bun}/bin/bun`, `${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node/<version>/<arch>/bin/node`, or `PATH`) before falling back to SHA-pinned `oven-sh/setup-bun` and `actions/setup-node` (`package-manager-cache` is kept for caller compatibility and ignored)

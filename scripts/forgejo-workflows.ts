@@ -3,8 +3,9 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const root = resolve(import.meta.dir, "..");
-const source = join(root, ".github/workflows");
-const target = join(root, ".forgejo/workflows");
+// Edit scripts/doppler-oidc.cjs; run bun scripts/forgejo-workflows.ts to regenerate
+// the four GitHub and Forgejo copies. Use the same command with --check to verify.
+const dopplerWorkflows = new Set(["cloudflare-preview.yml", "cloudflare-production.yml"]);
 const policy = new Map<string, "oidc" | "copy" | "github-only">([
   ["cloudflare-preview.yml", "oidc"],
   ["cloudflare-production.yml", "oidc"],
@@ -55,26 +56,73 @@ export function projectWorkflow(text: string): string {
   return result;
 }
 
+export function inlineDopplerHelper(text: string, helper: string): string {
+  const [step, duplicate] = text.matchAll(
+    /^      - name: Prepare the Doppler OIDC exchange helper\n(?:^(?: {8}[^\n]*|)\n)*/gmu,
+  );
+  if (!step || duplicate) throw new Error("Expected one Doppler OIDC helper step");
+  const [before, opener, heredoc, duplicateOpener] = step[0].split(
+    /^(          cat > "\$\{DOPPLER_OIDC_HELPER\}" <<'BUN'\n)/mu,
+  );
+  if (opener === undefined || heredoc === undefined || duplicateOpener !== undefined) {
+    throw new Error("Expected one Doppler OIDC helper opener");
+  }
+  if (!before.endsWith("\n        run: |\n          set -euo pipefail\n")) {
+    throw new Error("Expected the Doppler OIDC helper as the first command after shell setup");
+  }
+  const [, after, duplicateCloser] = heredoc.split(/^          BUN\n/mu);
+  if (
+    duplicateCloser !== undefined ||
+    after === undefined ||
+    !/^          bun -e [^\n]+ "\$\{DOPPLER_OIDC_HELPER\}"$/mu.test(after.split("\n", 1)[0] ?? "")
+  ) {
+    throw new Error("Expected one Doppler OIDC helper terminator followed by its syntax check");
+  }
+  if (!helper.endsWith("\n") || /\r|^BUN$/mu.test(helper)) {
+    throw new Error("Doppler OIDC helper does not fit its shell heredoc");
+  }
+  const body = helper
+    .slice(0, -1)
+    .split("\n")
+    .map((line) => (line ? "          " + line : ""))
+    .join("\n");
+  const rendered = before + opener + body + "\n          BUN\n" + after;
+  return text.slice(0, step.index) + rendered + text.slice(step.index + step[0].length);
+}
+
 function workflowNames(dir: string): string[] {
   return readdirSync(dir).filter((name) => /\.ya?ml$/i.test(name));
 }
 
-export function syncWorkflows(check: boolean): void {
+export function syncWorkflows(check: boolean, repoRoot = root): void {
+  const source = join(repoRoot, ".github/workflows");
+  const target = join(repoRoot, ".forgejo/workflows");
   const inputs = new Set(workflowNames(source));
   if (inputs.size !== policy.size || [...policy.keys()].some((name) => !inputs.has(name))) {
     throw new Error("Update the Forgejo policy for the changed GitHub workflow set");
   }
+  const dopplerHelper = readFileSync(join(repoRoot, "scripts/doppler-oidc.cjs"), "utf8");
+  const githubUpdates = new Map<string, string>();
   const outputs = new Map<string, string>();
   for (const [name, mode] of policy) {
     if (mode === "github-only") continue;
-    const text = readFileSync(join(source, name), "utf8");
+    const path = join(source, name);
+    const original = readFileSync(path, "utf8");
+    const text = dopplerWorkflows.has(name)
+      ? inlineDopplerHelper(original, dopplerHelper)
+      : original;
+    if (text !== original) githubUpdates.set(path, text);
     outputs.set(name, mode === "oidc" ? projectWorkflow(text) : text);
+  }
+  if (check && githubUpdates.size > 0) {
+    throw new Error("GitHub Doppler OIDC helper is stale; run bun scripts/forgejo-workflows.ts");
   }
   if (!check) mkdirSync(target, { recursive: true });
   const existing = new Set(workflowNames(target));
   for (const name of existing) {
     if (!outputs.has(name)) throw new Error(`Unexpected Forgejo workflow: ${name}`);
   }
+  for (const [path, text] of githubUpdates) writeFileSync(path, text);
   for (const [name, text] of outputs) {
     const path = join(target, name);
     if (existing.has(name) && readFileSync(path, "utf8") === text) continue;
