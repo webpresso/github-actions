@@ -137,6 +137,19 @@ describe("deploy workflow bootstrap contract", () => {
       );
     }
   });
+
+  it("keeps full commit ancestry for shared main Preview without fetching historical blobs", () => {
+    const checkout = allSteps(loadYaml(WORKFLOW_PREVIEW)).find(
+      (step) => usesOfStep(step) === "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    );
+    expect(digString(checkout, "with", "fetch-depth")).toBe(
+      "${{ inputs.lane == 'preview_main' && '0' || '1' }}",
+    );
+    expect(digString(checkout, "with", "filter")).toBe(
+      "${{ inputs.lane == 'preview_main' && 'blob:none' || '' }}",
+    );
+    expect(dig(checkout, "with", "persist-credentials")).toBe(false);
+  });
 });
 
 describe("secret-sink boundary", () => {

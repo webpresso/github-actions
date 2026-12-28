@@ -168,6 +168,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_ref || (inputs.require_checks != '' && github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}
+          # Main Preview checks whether the candidate is ahead of every
+          # currently serving revision. Keep the complete commit graph while
+          # excluding historical file contents; PR previews only need the tip.
+          fetch-depth: ${{ inputs.lane == 'preview_main' && '0' || '1' }}
+          filter: ${{ inputs.lane == 'preview_main' && 'blob:none' || '' }}
           persist-credentials: false
 
       - name: Validate preview contract inputs
