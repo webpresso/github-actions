@@ -728,14 +728,13 @@ describe("login-only wp caller surface", () => {
         .filter((value) => value !== undefined),
     ).toStrictEqual([
       "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-      "gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e",
       "google/osv-scanner-action/osv-scanner-action@6e4298ebc4db23e847df9b2e2de2939d6f066c67",
     ]);
     const scannerResolve = stepsOf(scan).find(
-      (step) => step["name"] === "Resolve baked security scanners",
+      (step) => step["name"] === "Resolve or install pinned security scanners",
     );
     expect(dig(scannerResolve, "env", "GITLEAKS_VERSION")).toBe("8.30.1");
-    expect(dig(scannerResolve, "env", "TRUFFLEHOG_VERSION")).toBe("3.100.1");
+    expect(dig(scannerResolve, "env", "ZIZMOR_VERSION")).toBe("1.28.0");
     expect(stepScript(scannerResolve)).toInclude("${WP_BAKED_TOOLS_ROOT:-/opt/hostedtoolcache}");
 
     // A failed scan must fail the `security` check, not skip it: a skipped
@@ -869,14 +868,10 @@ describe("repo-wide pin and prose contracts", () => {
     expect(readme).not.toInclude("cli-global-packages");
   });
 
-  // webpresso-ci.yml was removed: an org-wide code search found zero `uses:`
-  // consumers (the one repo that wanted its pattern hand-rolled it locally),
-  // and an unused reusable workflow is a maintained pin surface that pays for
-  // nothing. This asserts the removal instead of leaving a silent hole, since
-  // the file was also the suite's canonical pin anchor.
-  it("the unconsumed shared CI workflow stays removed", () => {
-    expect(workflowPaths().map((path) => path.split("/").pop())).not.toContain("webpresso-ci.yml");
-    expect(readRepoFile(README_PATH)).not.toInclude("webpresso-ci.yml");
+  it("ships the reusable CI and audit workflows", () => {
+    const names = workflowPaths().map((path) => path.split("/").pop());
+    expect(names).toContain("webpresso-ci.yml");
+    expect(names).toContain("webpresso-audit.yml");
   });
 
   it("the shared security workflow uses pinned scanners and the shared toolchain", () => {
@@ -884,9 +879,11 @@ describe("repo-wide pin and prose contracts", () => {
     const inputs = workflowCallInputs(workflow);
     expect(dig(inputs, "install_command", "type")).toBe("string");
     expect(dig(inputs, "security_command", "type")).toBe("string");
-    expect(stepUses(WORKFLOW_SECURITY)).toContain(
-      "gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e",
+    const scannerResolve = stepsOf(asRecord(dig(workflow, "jobs", "scan"), "jobs.scan")).find(
+      (step) => step["name"] === "Resolve or install pinned security scanners",
     );
+    expect(dig(scannerResolve, "env", "GITLEAKS_VERSION")).toBe("8.30.1");
+    expect(dig(scannerResolve, "env", "ZIZMOR_VERSION")).toBe("1.28.0");
     expect(stepUses(WORKFLOW_SECURITY)).toContain(
       "google/osv-scanner-action/osv-scanner-action@6e4298ebc4db23e847df9b2e2de2939d6f066c67",
     );

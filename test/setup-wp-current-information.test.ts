@@ -225,7 +225,7 @@ describe("setup-wp current information", () => {
         /npm publish|setup-node|node-version|command -v node|requires bun or node|require\(["']node:/,
       ],
       [
-        /^\.github\/workflows\/(cloudflare-|webpresso-security|self-test)/,
+        /^\.github\/workflows\/(cloudflare-|webpresso-(?:security|ci|audit)|self-test)/,
         /from "node:|require\("node:|node-version|install-node|node --check|under node against|runs under `bun test` with zero npm|\/npm|route=npm/,
       ],
       [

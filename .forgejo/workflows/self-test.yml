@@ -61,6 +61,8 @@ jobs:
               ".github/workflows/cloudflare-preview.yml",
               ".github/workflows/changesets-release.yml",
               ".github/workflows/webpresso-security.yml",
+              ".github/workflows/webpresso-ci.yml",
+              ".github/workflows/webpresso-audit.yml",
             ];
             for (const file of workflows) {
               const doc = Bun.YAML.parse(readFileSync(file, "utf8")) as any;
@@ -76,7 +78,7 @@ jobs:
             if (String(liveSkipStep?.with?.version) !== expected) {
               throw new Error(`self-test.yml setup-wp-live-skip version is ${liveSkipStep?.with?.version}, expected ${expected}`);
             }
-            console.log(`All 5 workflow wp_version defaults match ${expected}`);
+            console.log(`All 7 workflow wp_version defaults match ${expected}`);
           '
 
       - name: Verify cloudflare-production skip_wp_setup break-glass contract

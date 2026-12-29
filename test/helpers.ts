@@ -30,6 +30,8 @@ export const ACTIONS_DIR = join(REPO_ROOT, ".github", "actions");
 export const WORKFLOW_PREVIEW = join(WORKFLOWS_DIR, "cloudflare-preview.yml");
 export const WORKFLOW_PRODUCTION = join(WORKFLOWS_DIR, "cloudflare-production.yml");
 export const WORKFLOW_RELEASE = join(WORKFLOWS_DIR, "changesets-release.yml");
+export const WORKFLOW_CI = join(WORKFLOWS_DIR, "webpresso-ci.yml");
+export const WORKFLOW_AUDIT = join(WORKFLOWS_DIR, "webpresso-audit.yml");
 export const WORKFLOW_SECURITY = join(WORKFLOWS_DIR, "webpresso-security.yml");
 export const WORKFLOW_SELF_TEST = join(WORKFLOWS_DIR, "self-test.yml");
 export const WORKFLOW_UPDATE_MAJOR_TAG = join(WORKFLOWS_DIR, "update-major-tag.yml");
@@ -299,6 +301,8 @@ export const SETUP_WP_WORKFLOWS: readonly string[] = [
   WORKFLOW_PREVIEW,
   WORKFLOW_PRODUCTION,
   WORKFLOW_RELEASE,
+  WORKFLOW_CI,
+  WORKFLOW_AUDIT,
   WORKFLOW_SECURITY,
 ];
 

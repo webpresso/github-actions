@@ -43,6 +43,11 @@ on:
         required: false
         default: "auto"
         type: string
+      run_zizmor:
+        description: "Run pinned offline Zizmor static analysis on workflows in the scan job"
+        required: false
+        default: true
+        type: boolean
     secrets:
       # Break-glass only, for when api.webpresso.ai cannot exchange the job's
       # OIDC token. Forwarded to setup-wp `entitlement` and nowhere else, and
@@ -74,13 +79,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve baked security scanners
+      - name: Resolve or install pinned security scanners
         shell: bash
         env:
           GITLEAKS_VERSION: "8.30.1"
-          TRUFFLEHOG_VERSION: "3.100.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ZIZMOR_VERSION: "1.28.0"
+          ZIZMOR_SHA256: "e87b67160194884e375a46a12c57ccc904f762b53845f254fab7f17d98809c09"
+          RUN_ZIZMOR: ${{ inputs.run_zizmor }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          install_dir="${RUNNER_TEMP}/bin"
+          mkdir -p "${install_dir}"
+
           resolve_baked() {
             local tool="$1" requested="$2"
             local candidates=()
@@ -102,15 +113,60 @@ jobs:
                 return 0
               fi
             done
-            echo "No baked ${tool} ${requested} on this runner; the pinned scanner action below is the fallback."
+            return 1
           }
-          resolve_baked gitleaks "${GITLEAKS_VERSION}"
-          resolve_baked trufflehog "${TRUFFLEHOG_VERSION}"
+
+          install_tarball() {
+            local tool="$1" requested="$2" url="$3" sha256="$4"
+            local os arch archive
+            os="$(uname -s)"
+            arch="$(uname -m)"
+            if [ "${os}" != "Linux" ] || [ "${arch}" != "x86_64" ]; then
+              echo "::error::Fallback download for ${tool} ${requested} supports Linux/x86_64 only (got ${os}/${arch})."
+              exit 1
+            fi
+            archive="${RUNNER_TEMP}/${tool}-${requested}.tar.gz"
+            curl -fsSL --connect-timeout 15 --max-time 120 -o "${archive}" "${url}"
+            printf '%s  %s\n' "${sha256}" "${archive}" | sha256sum -c -
+            tar -xzf "${archive}" -C "${install_dir}" "${tool}"
+            chmod 0755 "${install_dir}/${tool}"
+            rm -f "${archive}"
+            if [ -n "${GITHUB_PATH:-}" ]; then
+              printf '%s\n' "${install_dir}" >> "${GITHUB_PATH}"
+            fi
+            echo "Installed ${tool} ${requested} into ${install_dir}."
+          }
+
+          if ! resolve_baked gitleaks "${GITLEAKS_VERSION}"; then
+            install_tarball \
+              gitleaks \
+              "${GITLEAKS_VERSION}" \
+              "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
+              "${GITLEAKS_SHA256}"
+          fi
+
+          if [ "${RUN_ZIZMOR}" = "true" ]; then
+            if ! resolve_baked zizmor "${ZIZMOR_VERSION}"; then
+              install_tarball \
+                zizmor \
+                "${ZIZMOR_VERSION}" \
+                "https://github.com/zizmorcore/zizmor/releases/download/v1.28.0/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+                "${ZIZMOR_SHA256}"
+            fi
+          fi
 
       - name: Gitleaks
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gitleaks git -v --redact .
+
+      - name: Zizmor
+        if: ${{ inputs.run_zizmor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          zizmor --offline --persona=regular --format=github --collect=default -- .
 
       - name: OSV Scanner
         uses: google/osv-scanner-action/osv-scanner-action@6e4298ebc4db23e847df9b2e2de2939d6f066c67 # v2.5.1

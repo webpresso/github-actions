@@ -32,6 +32,8 @@ describe("Forgejo workflow discovery and reusable job privileges", () => {
       "cloudflare-production.yml",
       "self-test.yml",
       "update-major-tag.yml",
+      "webpresso-audit.yml",
+      "webpresso-ci.yml",
     ]);
     for (const name of ["self-test.yml", "update-major-tag.yml"]) {
       expect(readFileSync(join(dir, name))).toEqual(
@@ -40,7 +42,13 @@ describe("Forgejo workflow discovery and reusable job privileges", () => {
     }
   });
 
-  for (const name of ["cloudflare-preview", "cloudflare-production", "changesets-release"]) {
+  for (const name of [
+    "cloudflare-preview",
+    "cloudflare-production",
+    "changesets-release",
+    "webpresso-ci",
+    "webpresso-audit",
+  ]) {
     it(`preserves ${name} except for the two Forgejo syntax changes`, () => {
       const read = (host: string) =>
         Bun.YAML.parse(

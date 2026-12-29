@@ -12,6 +12,8 @@ const policy = new Map<string, "oidc" | "copy" | "github-only">([
   ["changesets-release.yml", "oidc"],
   ["self-test.yml", "copy"],
   ["update-major-tag.yml", "copy"],
+  ["webpresso-ci.yml", "oidc"],
+  ["webpresso-audit.yml", "oidc"],
   ["webpresso-security.yml", "github-only"],
 ]);
 
