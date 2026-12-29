@@ -108,7 +108,7 @@ describe("webpresso-security.yml MIT Gitleaks and Zizmor hardening", () => {
     const installStep = stepsOf(scan).find(
       (step) => digString(step, "name") === "Resolve or install pinned security scanners",
     );
-    expect(installStep).toBeDefined();
+    expect(digString(installStep, "name")).toBe("Resolve or install pinned security scanners");
     expect(dig(installStep, "env", "GITLEAKS_VERSION")).toBe(EXPECTED_GITLEAKS_VERSION);
     expect(dig(installStep, "env", "GITLEAKS_SHA256")).toBe(EXPECTED_GITLEAKS_SHA256);
     expect(dig(installStep, "env", "ZIZMOR_VERSION")).toBe(EXPECTED_ZIZMOR_VERSION);
@@ -205,12 +205,12 @@ describe("webpresso-ci.yml and webpresso-audit.yml reusable workflow contracts",
       });
       expect(dig(workflowCallSecrets(workflow), "wp_entitlement", "required")).toBe(false);
       expect(dig(workflow, "env", "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24")).toBe("true");
-      expect(dig(workflow, "permissions")).toBeUndefined();
+      expect(dig(workflow, "permissions")).toBe(undefined);
 
       const jobs = asRecord(dig(workflow, "jobs"), "jobs");
       expect(Object.keys(jobs)).toStrictEqual([spec.jobKey]);
       const job = asRecord(jobs[spec.jobKey], `jobs.${spec.jobKey}`);
-      expect(dig(job, "strategy")).toBeUndefined();
+      expect(dig(job, "strategy")).toBe(undefined);
       expect(dig(job, "timeout-minutes")).toBe("${{ inputs.timeout_minutes }}");
       expect(dig(job, "permissions")).toStrictEqual({
         contents: "read",
@@ -247,7 +247,7 @@ describe("webpresso-ci.yml and webpresso-audit.yml reusable workflow contracts",
       const commandStep = steps.find(
         (step) => dig(step, "env", spec.commandEnv) === `\${{ inputs.${spec.commandInput} }}`,
       );
-      expect(commandStep).toBeDefined();
+      expect(dig(commandStep, "env", spec.commandEnv)).toBe(`\${{ inputs.${spec.commandInput} }}`);
       expect(digString(commandStep, "run")).toInclude(`"$${spec.commandEnv}"`);
     });
   }
